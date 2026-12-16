@@ -1,5 +1,5 @@
 {
-  "$id": "https://agents-anywhere.dev/contracts/runtime-control/2.1/schemas/runtime-probe-model-connection-result.schema.json",
+  "$id": "https://aa.invalid/contracts/runtime-control/2.1/schemas/runtime-probe-model-connection-result.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "description": "Reply to runtime.probeModelConnection: the outcome of one minimal model request sent with the connection the running instance loaded, and the digest of that connection. It never contains the API key.",

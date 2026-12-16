@@ -86,7 +86,7 @@
       "type": "object"
     }
   },
-  "$id": "https://agents-anywhere.dev/contracts/runtime-control/2.0/schemas/runtime-start-result.schema.json",
+  "$id": "https://aa.invalid/contracts/runtime-control/2.0/schemas/runtime-start-result.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": true,
   "description": "Reply to runtime.start. Status, error and phase follow RuntimeInstanceStatus; modelConnection reports what the adapter did with the saved model connection.",

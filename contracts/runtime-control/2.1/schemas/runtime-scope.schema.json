@@ -1,5 +1,5 @@
 {
-  "$id": "https://agents-anywhere.dev/contracts/runtime-control/2.1/schemas/runtime-scope.schema.json",
+  "$id": "https://aa.invalid/contracts/runtime-control/2.1/schemas/runtime-scope.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Runtime Control 2.1 scope. runtime is always the provider type; runtimeId selects one immutable instance of that provider.",

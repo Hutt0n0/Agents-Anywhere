@@ -1,5 +1,5 @@
 {
-  "$id": "https://agents-anywhere.dev/contracts/runtime-control/2.0/schemas/runtime-discover-response.schema.json",
+  "$id": "https://aa.invalid/contracts/runtime-control/2.0/schemas/runtime-discover-response.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Provider descriptors for the single supported Runtime Control protocol.",

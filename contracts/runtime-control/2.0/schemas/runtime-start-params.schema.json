@@ -1,5 +1,5 @@
 {
-  "$id": "https://agents-anywhere.dev/contracts/runtime-control/2.0/schemas/runtime-start-params.schema.json",
+  "$id": "https://aa.invalid/contracts/runtime-control/2.0/schemas/runtime-start-params.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "Parameters for starting one named runtime instance with an already persisted configuration revision.",

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://agents-anywhere.dev/contracts/dsh-bridge/1.0/sync-batch.schema.json",
+  "$id": "https://aa.invalid/contracts/dsh-bridge/1.0/sync-batch.schema.json",
   "title": "DSH ordered event batch",
   "type": "object",
   "required": ["streamId", "batchSeq", "projectionVersion", "operations"],

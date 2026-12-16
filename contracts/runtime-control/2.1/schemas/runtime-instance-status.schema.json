@@ -53,7 +53,7 @@
       "type": "object"
     }
   },
-  "$id": "https://agents-anywhere.dev/contracts/runtime-control/2.1/schemas/runtime-instance-status.schema.json",
+  "$id": "https://aa.invalid/contracts/runtime-control/2.1/schemas/runtime-instance-status.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "allOf": [

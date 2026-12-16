@@ -1,5 +1,5 @@
 {
-  "$id": "https://agents-anywhere.dev/contracts/runtime-control/2.1/schemas/runtime-validate-config-params.schema.json",
+  "$id": "https://aa.invalid/contracts/runtime-control/2.1/schemas/runtime-validate-config-params.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "dependentRequired": {

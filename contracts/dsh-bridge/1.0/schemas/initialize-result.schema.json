@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://agents-anywhere.dev/contracts/dsh-bridge/1.0/initialize-result.schema.json",
+  "$id": "https://aa.invalid/contracts/dsh-bridge/1.0/initialize-result.schema.json",
   "type": "object",
   "required": ["identity", "storage", "features"],
   "properties": {
