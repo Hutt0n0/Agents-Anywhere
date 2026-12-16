@@ -76,3 +76,14 @@ class NotConfiguredError(ControlError):
 class UpstreamUnavailableError(ControlError):
     code = "unavailable"
     http_status = 503
+
+
+class DependencyUnavailableError(ControlError):
+    """A backing dependency (today: PostgreSQL) is unreachable right now; retrying later may work.
+
+    This is deliberately *not* used for bad SQL, constraint conflicts or data errors: those stay a
+    500 so a real server bug keeps alerting instead of hiding behind "try again".
+    """
+
+    code = "dependency_unavailable"
+    http_status = 503

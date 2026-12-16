@@ -3,16 +3,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import socket
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
+from asyncpg.exceptions import PostgresConnectionError as AsyncpgConnectionError
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from loguru import logger
 from redis.asyncio import Redis
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from aa_control.api import admin as admin_api
@@ -27,10 +30,11 @@ from aa_control.api import providers as providers_api
 from aa_control.api import push as push_api
 from aa_control.api import shares as shares_api
 from aa_control.core.config import ControlSettings
-from aa_control.core.errors import ControlError
+from aa_control.core.errors import ControlError, DependencyUnavailableError
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db.admin_repository import AdminRepository
 from aa_control.infra.db.engine import create_engine
+from aa_control.infra.db.errors import database_connection_failure, database_unavailable
 from aa_control.infra.db.repositories import ControlRepository
 from aa_control.infra.object_store import DriveCleanupWorker, ObjectStorePort, S3ObjectStore
 from aa_control.infra.oidc import OidcJwksVerifier, OidcVerifierPort
@@ -506,6 +510,50 @@ def create_app(
                 "detail": "request body is nested too deeply",
             },
         )
+
+    def _dependency_unavailable_response() -> JSONResponse:
+        error = DependencyUnavailableError(
+            "the database is temporarily unavailable, please retry later"
+        )
+        headers: dict[str, str] = {}
+        retry_after = cfg.db_unavailable_retry_after_seconds
+        if retry_after > 0:
+            # Tell clients and proxies when a retry can succeed instead of making them guess.
+            headers["Retry-After"] = str(retry_after)
+        return JSONResponse(
+            status_code=error.http_status,
+            content={"code": error.code, "detail": error.message},
+            headers=headers,
+        )
+
+    @app.exception_handler(SQLAlchemyError)
+    async def handle_database_error(_request: Request, exc: SQLAlchemyError) -> JSONResponse:
+        # A lost/unreachable connection is a dependency failure (503, retry later). A bad statement,
+        # constraint violation or data error is a server bug and must stay 500 so it still alerts.
+        if database_unavailable(exc):
+            logger.warning("database unavailable while serving a request: {}", type(exc).__name__)
+            return _dependency_unavailable_response()
+        logger.opt(exception=exc).error("unhandled database error")
+        return JSONResponse(
+            status_code=500,
+            content={"code": "internal", "detail": "internal server error"},
+        )
+
+    async def handle_raw_dependency_error(_request: Request, exc: Exception) -> JSONResponse:
+        # The asyncpg dialect connects outside SQLAlchemy's exception wrapping: a refused port raises
+        # a bare `ConnectionRefusedError` and a firewalled database a bare `TimeoutError`. Classify
+        # them by where they were raised, so an unrelated socket/timeout failure is not relabelled.
+        if database_connection_failure(exc):
+            logger.warning("database connection failed while serving a request: {}", type(exc).__name__)
+            return _dependency_unavailable_response()
+        logger.opt(exception=exc).error("unhandled connection/timeout error")
+        return JSONResponse(
+            status_code=500,
+            content={"code": "internal", "detail": "internal server error"},
+        )
+
+    for raw_error_type in (ConnectionError, TimeoutError, socket.gaierror, AsyncpgConnectionError):
+        app.add_exception_handler(raw_error_type, handle_raw_dependency_error)  # type: ignore[arg-type]
 
     app.state.settings = cfg
     app.state.engine = db_engine

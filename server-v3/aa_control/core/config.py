@@ -740,6 +740,8 @@ class ControlSettings:
     db_max_overflow: int = 15
     db_pool_timeout_seconds: float = 15.0
     db_pool_recycle_seconds: int = 1800
+    #: `Retry-After` sent with a `503 dependency_unavailable` when PostgreSQL is unreachable.
+    db_unavailable_retry_after_seconds: int = 5
     fanout_timeout_seconds: float = 3.0
     token_issue_rate_limit_per_min: int = 60
     tunnel_open_rate_limit_per_min: int = 120
@@ -895,6 +897,9 @@ class ControlSettings:
             db_max_overflow=max(0, int(os.environ.get("AA_CONTROL_DB_MAX_OVERFLOW", "15"))),
             db_pool_timeout_seconds=max(1.0, float(os.environ.get("AA_CONTROL_DB_POOL_TIMEOUT", "15"))),
             db_pool_recycle_seconds=max(60, int(os.environ.get("AA_CONTROL_DB_POOL_RECYCLE", "1800"))),
+            db_unavailable_retry_after_seconds=max(
+                0, int(os.environ.get("AA_CONTROL_DB_UNAVAILABLE_RETRY_AFTER", "5"))
+            ),
             fanout_timeout_seconds=float(os.environ.get("AA_CONTROL_FANOUT_TIMEOUT", "3.0")),
             token_issue_rate_limit_per_min=int(os.environ.get("AA_CONTROL_TOKEN_RATE_LIMIT", "60")),
             tunnel_open_rate_limit_per_min=int(os.environ.get("AA_CONTROL_TUNNEL_RATE_LIMIT", "120")),
