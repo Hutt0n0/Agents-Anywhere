@@ -6,7 +6,13 @@ import type { ConnectorLogPage, ConnectorLogQuery, BridgeLogSnapshot, RuntimeLog
 // The Connector bridge protocol stays in contracts/dsh-bridge.
 export const HOST_NAMESPACE = 'agentsAnywhereOnboarding'
 export const OAUTH_CLIENT_ID = 'agents-anywhere-dsh-plugin'
-export const CLOUD_API_BASE_URL = 'https://web.agents-anywhere.com'
+/**
+ * No official server is built in: this deployment is fully self-hosted, so the
+ * backend must be supplied explicitly (plugin config `apiBaseUrl`, or the
+ * onboarding "connect to your own server" form). An empty value keeps consumers
+ * from contacting a vendor-hosted backend; they must ask for configuration.
+ */
+export const CLOUD_API_BASE_URL = ''
 
 export type DesktopDetection =
   | { status: 'absent'; message: string }

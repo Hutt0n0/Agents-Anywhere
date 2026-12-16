@@ -596,21 +596,45 @@ test('repeated begin shares preparation, and disposal during preparation cannot 
   } finally { await h.close() }
 })
 
-test('self-hosted and cloud login use separate targets and persist only the normalized backend', async () => {
+test('login targets persist only the normalized backend and no official server is built in', async () => {
+  assert.equal(CLOUD_API_BASE_URL, '', 'no vendor-hosted backend may be baked into the plugin')
   const h = await fixture()
   try {
+    // The fixture configures a backend, so the primary target resolves to it
+    // instead of a vendor server.
+    const primary = await h.manager.begin({ target: 'cloud' })
+    assert.equal(new URL(primary.url).origin, h.api.baseUrl)
+    assert.deepEqual(await readJson(join(h.root, 'settings.json')), { apiBaseUrl: h.api.baseUrl })
+    assert.deepEqual(h.checkedServers, [h.api.baseUrl])
     const local = await h.manager.begin({ target: 'server', serverUrl: ' http://127.0.0.1:8000/api/v2/ ' })
     assert.equal(new URL(local.url).origin, 'http://127.0.0.1:5174')
     assert.equal(new URL(local.url).hash.startsWith('#/plugin-oauth?'), true)
     assert.deepEqual(await readJson(join(h.root, 'settings.json')), { apiBaseUrl: 'http://127.0.0.1:8000' })
-    const cloud = await h.manager.begin({ target: 'cloud' })
-    assert.equal(new URL(cloud.url).origin, CLOUD_API_BASE_URL)
-    assert.deepEqual(await readJson(join(h.root, 'settings.json')), { apiBaseUrl: CLOUD_API_BASE_URL })
-    assert.deepEqual((await h.manager.inspect()).settings, { apiBaseUrl: CLOUD_API_BASE_URL })
-    assert.deepEqual(h.checkedServers, ['http://127.0.0.1:8000', CLOUD_API_BASE_URL])
+    assert.deepEqual((await h.manager.inspect()).settings, { apiBaseUrl: 'http://127.0.0.1:8000' })
+    assert.deepEqual(h.checkedServers, [h.api.baseUrl, 'http://127.0.0.1:8000'])
     assert.equal(h.api.exchanges, 0)
     assert.equal(h.connector.starts, 0)
   } finally { await h.close() }
+})
+
+test('without a configured backend login asks for one instead of contacting a server', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'aa-no-server-'))
+  let contacted = false
+  const manager = new OnboardingManager({
+    stateRoot: root, connectorSourceDir: root, uvPath: 'uv', apiBaseUrl: '',
+  }, {
+    api: base => new FakeApi(base), connector: new FakeConnector(),
+    detect: async () => ({ status: 'absent', message: 'not registered' }),
+    checkServer: async () => { contacted = true },
+  })
+  try {
+    const snapshot = await manager.inspect()
+    assert.equal(snapshot.settings.apiBaseUrl, '')
+    assert.equal(snapshot.webAppUrl, '')
+    await assert.rejects(manager.begin({ target: 'cloud' }), /未配置服务器地址/)
+    await assert.rejects(manager.begin(), /未配置服务器地址/)
+    assert.equal(contacted, false, 'no server may be probed before the user configures one')
+  } finally { await manager.dispose(); await rm(root, { recursive: true, force: true }) }
 })
 
 test('invalid or unavailable login targets preserve the connected account and backend', async () => {
@@ -651,7 +675,7 @@ test('legacy Web settings are removed on load while the saved account continues 
   } finally { await h.close() }
 })
 
-test('an existing local account without settings survives the new cloud default', async () => {
+test('an existing local account without settings restores its backend when no default server is configured', async () => {
   const root = await mkdtemp(join(tmpdir(), 'aa-legacy-account-'))
   const api = new FakeApi('http://127.0.0.1:8000')
   const account = await api.exchange()

@@ -101,7 +101,7 @@ cd /Users/t4wefan/code/github/Agents-Anywhere
 
 地址规则与 Desktop 一致：支持省略 `https://`，允许末尾带 `/api/v2`，保存时规范化为服务器 origin。Web/OAuth 地址由后端推导，远程服务使用同源 Web；本地开发的 `localhost`、`127.0.0.1`、`[::1]` 的 `8000` 端口映射为 `5174`，其他端口保持原样。浏览器与插件 Host 必须在同一台机器。
 
-“登录 Agents Anywhere Cloud”始终选择与 Desktop 相同的云端 `https://web.agents-anywhere.com`，不会沿用表单中输入的自建地址。本地测试请选择自建服务入口。已登录时，“继续设置”和 Host 重启恢复沿用当前账号的后端地址。
+插件不内置任何官方服务器地址：主登录入口只在插件配置已填写 `apiBaseUrl` 时使用该后端，未配置时会提示先填写地址，不会请求任何厂商托管的服务；自建服务入口始终以表单中输入的地址为准。已登录时，“继续设置”和 Host 重启恢复沿用当前账号的后端地址。
 
 本地扫码还要求手机能够访问服务地址；仅监听回环地址时可先跳过手机步骤。默认本地启动脚本需要 Docker 提供 PostgreSQL 和 Redis。
 
@@ -159,7 +159,7 @@ Host 配置位于 DSH 的插件配置行。常用项如下：
 
 | 配置 | 默认值 / 行为 |
 |---|---|
-| `apiBaseUrl` | 默认云端后端地址；上次连接时保存的后端地址优先 |
+| `apiBaseUrl` | 自建后端地址，默认为空（未配置时登录会提示先填写）；上次连接时保存的后端地址优先 |
 | `stateRoot` | 操作系统用户主目录下 `.agents-anywhere/dsh-bridge-next` |
 | `connectorSourceDir` | 包内 `lib/bundled-connector`；覆盖时必须为绝对路径 |
 | `uvPath` | 优先使用显式配置或 `UV_PATH`，否则使用 npm 依赖 `@dataiku/uv` 中的平台二进制；依赖不可用时尝试系统 PATH |

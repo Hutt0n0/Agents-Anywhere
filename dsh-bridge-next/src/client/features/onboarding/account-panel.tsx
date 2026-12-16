@@ -91,7 +91,7 @@ export function AccountPanel({ t, host, state, snapshot, account }: {
         variant="primary"
         className={css.button}
         icon={<Globe size={16} strokeWidth={1.5} />}
-        disabled={state.busy}
+        disabled={state.busy || !webAppUrl}
         onClick={() => window.open(webAppUrl, '_blank', 'noopener,noreferrer')}
       >{t('打开 Web')}</Button>
       <MobileConnection t={t} host={host} disabled={state.busy || Boolean(state.readError) || Boolean(snapshot.accountExpired)} />

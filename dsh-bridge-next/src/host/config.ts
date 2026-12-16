@@ -15,6 +15,7 @@ export interface Config {
 
 export const Config: z<Config> = z.object({
   dshHome: z.string(),
+  /** Self-hosted control plane. Empty (the default) means "not configured yet". */
   apiBaseUrl: z.string().default(CLOUD_API_BASE_URL),
   stateRoot: z.string(),
   connectorSourceDir: z.string(),
@@ -64,12 +65,15 @@ export function resolveConfig(config: Config): ResolvedConfig {
   const root = stateRoot(config)
   const connectorSourceDir = config.connectorSourceDir ?? fileURLToPath(new URL('./bundled-connector/', import.meta.url))
   if (!isAbsolute(root) || !isAbsolute(connectorSourceDir)) throw new Error('数据目录和 Connector 源码目录必须是绝对路径。')
+  // No official server is built in, so an unset address stays empty: onboarding
+  // then asks for one instead of silently using someone else's backend.
+  const apiBaseUrl = (config.apiBaseUrl ?? CLOUD_API_BASE_URL).trim()
   return {
     ...(config.dshHome !== undefined ? { dshHome: config.dshHome } : {}),
     stateRoot: root,
     ...(config.stateRoot === undefined ? { legacyStateRoot: join(userInfo().homedir, '.agentsanywhere', 'dsh-bridge-next') } : {}),
     connectorSourceDir,
-    apiBaseUrl: normalizeServerOrigin(config.apiBaseUrl ?? CLOUD_API_BASE_URL),
+    apiBaseUrl: apiBaseUrl ? normalizeServerOrigin(apiBaseUrl) : '',
     uvPath: config.uvPath ?? process.env['UV_PATH'] ?? 'uv',
   }
 }

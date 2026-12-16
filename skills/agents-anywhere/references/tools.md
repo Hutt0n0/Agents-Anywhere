@@ -27,7 +27,7 @@ By default, `orches` outputs **compact Natural Language** designed for both codi
 
 ### Setup & Ergonomics Commands
 - `orches status [--no-probe] [--json]` — show resolved mode, account, server URL, default device, local MCP status, and live tool count.
-- `orches login [--server <url>] [--access-level full|device] [--wait] [--no-browser]` — sign in via device login (defaults to official cloud and `full` access for cross-device Cloud orchestration).
+- `orches login --server <url> [--access-level full|device] [--wait] [--no-browser]` — sign in via device login. There is no built-in default server: pass `--server <url>` (or configure the server in the Connector first, in which case `--server` may be omitted). Signs in with `full` access for cross-device Cloud orchestration.
 - `orches logout [--unbind] [--cache-only]` — clear cached MCP token (and sign out Connector unless `--cache-only`).
 - `orches use [<device_name_or_id> | --clear]` — save or clear a default device (also settable via `ORCHES_DEVICE`; device names and ID prefixes resolve automatically).
 - `orches skill status [--json]` — inspect where the `agents-anywhere` skill is installed.
@@ -168,7 +168,7 @@ Every `orches` resource command maps 1:1 to an underlying MCP tool (and can alwa
 If a client prefers native MCP instead of `orches`:
 
 ### Option A: Cloud MCP (Cross-Device, OAuth 2.1 + PKCE)
-- **Endpoint**: `https://<your-domain>/mcp` (e.g. `https://v3.agents-anywhere.com/mcp`)
+- **Endpoint**: `https://<your-domain>/mcp` (e.g. `https://aa.example.test/mcp`)
 - **Discovery**:
   - `GET /.well-known/oauth-protected-resource`
   - `GET /.well-known/oauth-authorization-server`

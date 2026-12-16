@@ -46,6 +46,12 @@ interface Dependencies {
 const RESUME_RETRY_DELAYS_MS = [5_000, 15_000, 30_000, 60_000, 300_000]
 /** Account tokens this close to expiry are treated as expired, matching the login check. */
 const ACCOUNT_EXPIRY_MARGIN_MS = 30_000
+/**
+ * No official server is built in. When neither the plugin config nor a saved
+ * profile supplies one, surface an explicit configuration prompt instead of
+ * contacting a vendor-hosted backend.
+ */
+const NO_SERVER_CONFIGURED = '未配置服务器地址：本插件未内置官方服务器，请填写你自建服务的后端地址（或先由 Connector 配置服务器）后重试。'
 
 /** The account token no longer works, and the device credential cannot carry the connection alone. */
 class AccountLoginRequired extends Error {
@@ -104,6 +110,7 @@ export class OnboardingManager {
 
   constructor(private readonly config: ResolvedConfig, private readonly dependencies: Dependencies = {}) {
     this.settings = { apiBaseUrl: config.apiBaseUrl }
+    if (!config.apiBaseUrl) this.message = NO_SERVER_CONFIGURED
     this.connectorSettings = new ConnectorSettingsStore(config, dependencies.systemLanguages)
     this.logOutput = dependencies.logOutput ?? new RpcLogOutput(512, 'plugin')
     this.diagnostics = dependencies.diagnostics ?? new RuntimeDiagnostics(this.logOutput, {}, 'dsh-plugin')
@@ -310,8 +317,12 @@ export class OnboardingManager {
     await this.initialize()
     if (this.disposed) throw new Error('插件已关闭。')
     if (input && input.target !== 'cloud' && input.target !== 'server') throw new Error('请选择云端或自建服务器。')
-    const next = this.validateSettings({ apiBaseUrl: input?.target === 'cloud' ? CLOUD_API_BASE_URL
-      : input?.target === 'server' ? input.serverUrl : this.settings.apiBaseUrl })
+    // The "cloud" target carries no built-in address any more; it only means
+    // "the backend configured for this plugin" (plugin config `apiBaseUrl`).
+    const requested = input?.target === 'cloud' ? (CLOUD_API_BASE_URL || this.settings.apiBaseUrl)
+      : input?.target === 'server' ? input.serverUrl : this.settings.apiBaseUrl
+    if (!requested.trim()) throw new Error(NO_SERVER_CONFIGURED)
+    const next = this.validateSettings({ apiBaseUrl: requested })
     await this.requireStandalone()
     await (this.dependencies.checkServer ?? checkServer)(next.apiBaseUrl)
     if (this.disposed) throw new Error('插件已关闭。')
