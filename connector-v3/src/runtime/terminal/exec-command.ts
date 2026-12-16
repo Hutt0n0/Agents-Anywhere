@@ -45,6 +45,25 @@ function clampInt(value: number | undefined, fallback: number, min: number, max:
   return Math.max(min, Math.min(max, Math.floor(value)));
 }
 
+/**
+ * Keep the leading `maxChars` UTF-16 code units when truncating capture output.
+ *
+ * `run_shell` keeps the head of stdout/stderr (unlike terminal reads, which keep the tail), but the
+ * cut must never land inside a surrogate pair: a lone high surrogate is not valid UTF-8 and reaches
+ * clients as U+FFFD ("�") once the payload is encoded. When the boundary splits an astral character
+ * (emoji, rare CJK) the partial character is dropped instead of returned, so the result stays both
+ * well-formed and within the requested budget.
+ */
+function sliceHeadChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let end = Math.max(0, maxChars);
+  if (end > 0) {
+    const last = text.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function resolveExecCwd(input: string | undefined): string {
   const cwd = input !== undefined && input.trim().length > 0 ? resolveUserPath(input) : os.homedir();
   let stat: fs.Stats;
@@ -290,11 +309,11 @@ export async function execCommand(options: ExecCommandOptions): Promise<ExecComm
         const stderrBudget = Math.min(stderr.length, Math.max(Math.floor(maxOutputChars * 0.35), maxOutputChars - stdout.length));
         const stdoutBudget = Math.max(0, maxOutputChars - stderrBudget);
         if (stdout.length > stdoutBudget) {
-          stdout = stdout.slice(0, stdoutBudget);
+          stdout = sliceHeadChars(stdout, stdoutBudget);
           truncated = true;
         }
         if (stderr.length > stderrBudget) {
-          stderr = stderr.slice(0, stderrBudget);
+          stderr = sliceHeadChars(stderr, stderrBudget);
           truncated = true;
         }
       }

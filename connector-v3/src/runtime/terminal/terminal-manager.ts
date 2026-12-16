@@ -89,6 +89,23 @@ export function stripAnsi(text: string): string {
     .replace(/\r/g, "\n");
 }
 
+/**
+ * Keep the trailing `maxChars` UTF-16 code units of `text` when truncating terminal output.
+ *
+ * Terminal reads keep the tail (the last lines are what users actually need), but the cut must
+ * never land inside a surrogate pair: a lone low surrogate is not valid UTF-8 and reaches clients
+ * as U+FFFD ("�") once the payload is encoded. When the boundary splits an astral character
+ * (emoji, rare CJK) the partial character is dropped instead of returned, so the result stays
+ * both well-formed and within the requested budget.
+ */
+function sliceTailChars(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let start = text.length - maxChars;
+  const first = text.charCodeAt(start);
+  if (first >= 0xdc00 && first <= 0xdfff) start += 1;
+  return text.slice(start);
+}
+
 export interface TerminalCursor {
   x: number;
   y: number;
@@ -989,7 +1006,7 @@ export class TerminalManager {
           .join("");
         const clean = stripAnsi(joined);
         if (clean.length > maxChars) {
-          text = clean.slice(clean.length - maxChars);
+          text = sliceTailChars(clean, maxChars);
           truncated = true;
         } else {
           text = clean;
@@ -1072,7 +1089,7 @@ export class TerminalManager {
     let deltaText = stripAnsi(rawDelta);
     let truncated = rendered.truncated;
     if (deltaText.length > maxChars) {
-      deltaText = deltaText.slice(deltaText.length - maxChars);
+      deltaText = sliceTailChars(deltaText, maxChars);
       truncated = true;
     }
 
@@ -1121,7 +1138,7 @@ export class TerminalManager {
     const joined = logicalLines.join("\n");
     if (joined.length > maxChars) {
       return {
-        text: joined.slice(joined.length - maxChars),
+        text: sliceTailChars(joined, maxChars),
         truncated: true,
       };
     }
