@@ -17,6 +17,7 @@ import { APP_CONFIG } from "@/lib/config"
 import { safeNextPath } from "@/lib/oauth/consent"
 import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { assertSameOriginPath } from "@/lib/url/same-origin-path"
 
 function SignInInner() {
   const { t } = useI18n()
@@ -26,6 +27,10 @@ function SignInInner() {
   const rawNext = searchParams.get("next")
   // Where to go after signing in, e.g. back to an MCP consent page (`/oauth/authorize?...`).
   const nextPath = safeNextPath(rawNext) ?? "/"
+  // Defence in depth: every `router.replace` below receives this, so a future path that skips `safeNextPath`
+  // still cannot send the router off-origin (Next treats a `//host` or `https://host` target as an external hard
+  // navigation).
+  const destination = assertSameOriginPath(nextPath)
 
   const { ready, activeAccount } = useWorkbench()
   const desktop = isDesktopApp()
@@ -35,21 +40,21 @@ function SignInInner() {
     if (!ready || !desktop) return
     const params = new URLSearchParams()
     params.set("sign-in", isAddingAccount ? "add" : "1")
-    if (rawNext && nextPath !== "/") params.set("next", nextPath)
+    if (rawNext && destination !== "/") params.set("next", destination)
     router.replace(`/?${params.toString()}`)
-  }, [ready, desktop, isAddingAccount, rawNext, nextPath, router])
+  }, [ready, desktop, isAddingAccount, rawNext, destination, router])
 
   // Web users who are already signed in (and not adding another account) go straight to their destination.
   useEffect(() => {
     if (!ready || desktop) return
     if (activeAccount && !isAddingAccount) {
-      router.replace(nextPath)
+      router.replace(destination)
     }
-  }, [ready, desktop, activeAccount, isAddingAccount, nextPath, router])
+  }, [ready, desktop, activeAccount, isAddingAccount, destination, router])
 
   const handleSuccess = useCallback(() => {
-    router.replace(nextPath)
-  }, [nextPath, router])
+    router.replace(destination)
+  }, [destination, router])
 
   const controller = useSignInController({
     isAddingAccount,
@@ -85,7 +90,7 @@ function SignInInner() {
               variant="ghost"
               size="sm"
               nativeButton={false}
-              render={<Link href={nextPath} />}
+              render={<Link href={destination} />}
             >
               <ArrowLeftIcon className="size-3.5" />
               {t("shell.backToWorkbench")}

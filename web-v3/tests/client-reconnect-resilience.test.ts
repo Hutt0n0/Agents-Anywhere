@@ -254,7 +254,7 @@ describe("OIDC PKCE localStorage persistence & TTL", () => {
     Object.defineProperty(globalThis, "sessionStorage", { value: wrap(session), configurable: true, writable: true })
     Object.defineProperty(globalThis, "window", {
       value: {
-        location: { origin: "https://v3.agents-anywhere.com" },
+        location: { origin: "https://aa.example.test" },
         addEventListener: () => undefined,
         removeEventListener: () => undefined,
         dispatchEvent: () => true,
@@ -268,15 +268,15 @@ describe("OIDC PKCE localStorage persistence & TTL", () => {
   it("survives sessionStorage reset (Desktop reload) and expires after 15 minutes", async () => {
     const { local, session } = installMemoryStorages()
     const authUrl = await startOidcLogin({
-      serverUrl: "https://v3.agents-anywhere.com",
+      serverUrl: "https://aa.example.test",
       oidc: {
-        issuer: "https://account.agents-anywhere.com",
+        issuer: "https://account.aa.example.test",
         client_id: "aa-web",
-        authorization_endpoint: "https://account.agents-anywhere.com/oauth/authorize",
-        token_endpoint: "https://account.agents-anywhere.com/oauth/token",
-        userinfo_endpoint: "https://account.agents-anywhere.com/oauth/userinfo",
-        jwks_uri: "https://account.agents-anywhere.com/.well-known/jwks.json",
-        end_session_endpoint: "https://account.agents-anywhere.com/oauth/logout",
+        authorization_endpoint: "https://account.aa.example.test/oauth/authorize",
+        token_endpoint: "https://account.aa.example.test/oauth/token",
+        userinfo_endpoint: "https://account.aa.example.test/oauth/userinfo",
+        jwks_uri: "https://account.aa.example.test/.well-known/jwks.json",
+        end_session_endpoint: "https://account.aa.example.test/oauth/logout",
         scopes: "openid profile email offline_access entitlements",
       },
       returnTo: "/settings",

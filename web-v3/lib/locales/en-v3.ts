@@ -45,7 +45,7 @@ export const enV3 = {
   "desktop.enrollNormalBenefit2": "Unified cross-device list and instant switching",
   "desktop.enrollNormalBenefit3": "Rich notification previews and Cloud MCP orchestration",
   "desktop.enrollNormalTradeoff1": "Your conversation data may be unencrypted in transit",
-  "desktop.enrollNormalTradeoffUnofficial": "Unofficial servers may be vulnerable to man-in-the-middle attacks",
+  "desktop.enrollNormalTradeoffUnofficial": "The server can read and relay your conversation data",
   "desktop.enrollEncryptedTitle": "End-to-End Encryption",
   "desktop.enrollEncryptedDesc": "Not even the server can read your titles, folders, or files.",
   "desktop.enrollEncryptedBenefit1": "Only devices you verify and approve can access this computer",
@@ -1336,6 +1336,8 @@ export const enV3 = {
   "sharing.acceptErrorExhausted": "This invite link has reached its usage limit. Ask the owner for a new one.",
   "sharing.acceptErrorNotFound": "This invite link wasn't found. Check that the link is complete.",
   "sharing.previewsPrivateOnlyHint": "Shared devices support private previews only, accessible to your signed-in account.",
+  "sharing.disabledTitle": "Device sharing is off on this deployment",
+  "sharing.disabledDesc": "This server is meant for managing your own devices, so it does not accept share invites. Your own devices are still available in the workbench.",
 
   // Network proxy (Desktop service proxy + per-Agent proxy)
   "proxy.modeLabel": "Proxy mode",
@@ -1409,4 +1411,7 @@ export const enV3 = {
   "deviceUpdate.restartingToast": "Restarting {name} to finish updating…",
   "deviceUpdate.restartConfirmTitle": "Restart {name} to v{version}?",
   "deviceUpdate.restartConfirmDesc": "Agents Anywhere Desktop on this computer will restart right away to complete the update. The device will briefly go offline and reconnect automatically.",
+  "markdown.imageLoad": "Load image",
+  "markdown.imageBlocked": "Image blocked",
+  "markdown.imageLocalBlocked": "Image from this network was not loaded",
 } as const

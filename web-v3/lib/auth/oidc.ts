@@ -7,6 +7,7 @@ import { controlFetchUrl, ensureDesktopAllowedOrigin, isDesktopApp } from "@/lib
 import type { StoredAccountSession } from "@/lib/storage/idb"
 import type { OidcPublicConfig } from "@/lib/types/v3"
 import { SessionExpiredError } from "@/lib/auth/session"
+import { sameOriginPath } from "@/lib/url/same-origin-path"
 
 const PENDING_OIDC_KEY = "aa.v3.oidc.pending"
 const PENDING_OIDC_TTL_MS = 15 * 60_000
@@ -23,6 +24,15 @@ interface PendingOidcFlow {
   state: string
   returnTo: string
   createdAt?: number
+}
+
+/**
+ * `returnTo` is persisted across the IdP round trip and later handed to `router.replace`, so it is normalised to a
+ * same-origin path both when it is stored and when it comes back out of storage (a stale `aa.v3.oidc.pending`
+ * entry, or a `?next=` that reached this far, must not become an open redirect).
+ */
+function safeReturnTo(returnTo: string | null | undefined): string {
+  return sameOriginPath(returnTo) ?? "/"
 }
 
 function writePendingOidc(pending: PendingOidcFlow): void {
@@ -101,7 +111,7 @@ export async function startOidcLogin(options: {
     redirectUri,
     verifier,
     state,
-    returnTo: options.returnTo ?? "/",
+    returnTo: safeReturnTo(options.returnTo),
     createdAt: Date.now(),
   }
   writePendingOidc(pending)
@@ -185,7 +195,7 @@ export async function completeOidcCallback(params: {
     user,
     lastUsedAt: Date.now(),
   }
-  return { session, returnTo: pending.returnTo }
+  return { session, returnTo: safeReturnTo(pending.returnTo) }
 }
 
 const TERMINAL_OIDC_REFRESH_ERRORS = new Set([
@@ -253,7 +263,7 @@ export async function refreshOidcSession(
 /**
  * When an unauthenticated Web user arrives at an authorization route (`/claim`, `/oauth/authorize`)
  * on an OIDC-backed control plane, skip the single-button `/sign-in` interstitial and jump straight
- * to the unified login provider (`account.agents-anywhere.com`).
+ * to the unified login provider configured by the deployment's control plane.
  *
  * Uses a short-lived one-shot sessionStorage guard per `returnTo` so pressing browser Back or
  * cancelling at the IdP never causes a redirect loop — it falls back cleanly to `/sign-in`.

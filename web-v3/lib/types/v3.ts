@@ -118,6 +118,12 @@ export interface AuthConfigResponse {
   auth_mode: AuthMode
   needs_bootstrap: boolean
   registration_open: boolean
+  /**
+   * Server-side switch for Device Sharing (collaborators & invite links).
+   * Optional so this client still type-checks against servers that predate it:
+   * a missing value is treated as disabled, never as enabled.
+   */
+  device_sharing_enabled?: boolean
   oauth_enabled: boolean
   oauth_provider_label: string | null
   oidc: OidcPublicConfig | null
@@ -1565,6 +1571,13 @@ export interface ListAssistantConversationsResponse {
 }
 
 export interface AssistantTokensView {
+  /**
+   * Whether this deployment configured its own Tokens Anywhere site
+   * (`AA_CONTROL_TOKENS_URL` / `AA_CONTROL_TOKENS_CLIENT_ID`). `false` disables the managed-key
+   * capability: `tokens_url` / `client_id` / `available_sites` are then empty and the mutating
+   * endpoints answer 503 `tokens_not_configured`. Always true for a local device-flow connection.
+   */
+  configured: boolean
   connected: boolean
   key: string | null
   prefix: string | null

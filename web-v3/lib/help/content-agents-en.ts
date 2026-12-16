@@ -308,7 +308,6 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "dsh",
       "dsh next",
       "official dsh desktop",
-      "dshdesktop.cn",
       "dsh-agent-bridge",
       "npm",
       "build scripts",
@@ -317,21 +316,18 @@ export const HELP_AGENT_ARTICLES_EN: Record<AgentArticleId, HelpArticle> = {
       "sync",
     ],
     agentIds: ["dsh"],
-    actions: [
-      { href: "https://dshdesktop.cn", label: "Download latest DSH Next", variant: "default" },
-    ],
     sections: [
       {
         id: "install-dsh-next",
         title: "Option 1: DSH Next (Easiest)",
-        keywords: ["dsh next", "download", "plugins", "switch", "dshdesktop.cn"],
+        keywords: ["dsh next", "download", "plugins", "switch"],
         blocks: [
           {
             type: "steps",
             items: [
               {
                 title: "Download and install the latest DSH Next",
-                body: "Download the latest **DSH Next** from [dshdesktop.cn](https://dshdesktop.cn) (available for macOS, Windows, and Linux).",
+                body: "Get the latest **DSH Next** from the distribution channel you use (available for macOS, Windows, and Linux).",
               },
               {
                 title: "Turn on the plugin on the Plugins page",

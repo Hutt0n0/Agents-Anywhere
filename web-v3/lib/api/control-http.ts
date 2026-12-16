@@ -1757,7 +1757,8 @@ export async function provisionBuiltInAssistantMcpToken(
   options: { scopes: McpScope[]; deviceIds: string[]; clientName?: string }
 ): Promise<{ accessToken: string; mcpUrl: string; clientId: string; expiresIn: number }> {
   const base = normalizeServerUrl(serverUrl)
-  const redirectUri = "https://agents-anywhere.local/assistant-mcp"
+  // Opaque, never-resolved redirect URI for dynamic client registration (RFC 2606 `.invalid`).
+  const redirectUri = "https://aa.invalid/assistant-mcp"
   const reg = await requestJson<{ client_id: string }>(base, "/oauth/register", {
     method: "POST",
     body: JSON.stringify({

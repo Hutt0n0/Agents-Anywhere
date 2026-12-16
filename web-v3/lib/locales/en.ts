@@ -156,6 +156,7 @@ export const en = {
   "admin.users.deleteTitle": "Delete user account?",
   "admin.users.deleteDesc": "Permanently deletes {name} along with all registered devices, previews, and metadata.",
   "admin.users.empty": "No users match your filters.",
+  "admin.users.registrationClosedHint": "Registration is closed on this deployment, so adding members and changing roles are hidden. Existing members remain readable here.",
   "admin.devices.title": "Devices",
   "admin.devices.desc": "Inspect all registered work devices, online status, and security modes across the server.",
   "admin.devices.search": "Search device name, ID, email, or version…",

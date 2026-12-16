@@ -8,7 +8,7 @@ import { toast } from "sonner"
 import { useI18n } from "@/components/i18n-provider"
 import { FullPageSpinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
-import { completeTokensCallback } from "@/lib/assistant/tokens"
+import { completeTokensCallback, isTokensNotConfiguredError } from "@/lib/assistant/tokens"
 import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 
@@ -53,7 +53,13 @@ function TokensCallbackInner() {
         toast.success(t("assistant.tokensConnected"))
         router.replace(res.returnTo || "/?settings=providers")
       } catch (err) {
-        setError(err instanceof Error ? err.message : String(err))
+        setError(
+          isTokensNotConfiguredError(err)
+            ? t("assistant.tokensNotConfigured")
+            : err instanceof Error
+              ? err.message
+              : String(err)
+        )
       }
     })()
   }, [ready, activeAccount, code, state, iss, staticError, getFreshAccessToken, refreshTokens, router, t])

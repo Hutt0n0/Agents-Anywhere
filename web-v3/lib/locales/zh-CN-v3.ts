@@ -47,7 +47,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "desktop.enrollNormalBenefit2": "跨设备统一浏览与即时切换",
   "desktop.enrollNormalBenefit3": "支持通知摘要与云端 MCP 编排",
   "desktop.enrollNormalTradeoff1": "你的对话数据在传输过程中可能未加密",
-  "desktop.enrollNormalTradeoffUnofficial": "非官方服务可能遭受中间人攻击",
+  "desktop.enrollNormalTradeoffUnofficial": "服务端可读取并中转你的对话数据",
   "desktop.enrollEncryptedTitle": "端到端加密",
   "desktop.enrollEncryptedDesc": "连服务器也无法读取标题、目录和文件。",
   "desktop.enrollEncryptedBenefit1": "只有经你核对批准的设备能访问这台电脑",
@@ -1338,6 +1338,8 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "sharing.acceptErrorExhausted": "此邀请链接已达到使用上限，请向设备所有者重新获取。",
   "sharing.acceptErrorNotFound": "找不到此邀请链接，请检查链接是否完整。",
   "sharing.previewsPrivateOnlyHint": "共享设备仅支持创建私有预览，链接仅当前登录账号可访问。",
+  "sharing.disabledTitle": "此部署未启用设备分享",
+  "sharing.disabledDesc": "这台服务器只用于管理你自己的设备，不接收设备共享邀请。你自己的设备仍然可以在工作台中使用。",
 
   // 网络代理（本机服务代理 + Agent 独立代理）
   "proxy.modeLabel": "代理模式",
@@ -1411,4 +1413,7 @@ export const zhCNV3: Record<keyof typeof enV3, string> = {
   "deviceUpdate.restartingToast": "已通知「{name}」重启并升级，请稍候重连。",
   "deviceUpdate.restartConfirmTitle": "将「{name}」重启到 v{version}？",
   "deviceUpdate.restartConfirmDesc": "该电脑上的 Agents Anywhere Desktop 将立即重启并完成更新。期间这台设备会短暂离线，更新完成后会自动重新连接。",
+  "markdown.imageLoad": "加载图片",
+  "markdown.imageBlocked": "已拦截图",
+  "markdown.imageLocalBlocked": "未加载来自本机网络的图片",
 }

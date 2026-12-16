@@ -715,15 +715,19 @@ function NewConversationInner() {
             <p className="font-medium text-foreground/85">{t("newConv.noDevices")}</p>
             <p>
               {t("newConv.connectPrefix")}
-              <a
-                href={DESKTOP_DOWNLOAD_URL}
-                target="_blank"
-                rel="noreferrer"
-                className="font-medium text-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:decoration-foreground"
-              >
-                {t("newConv.downloadDesktop")}
-              </a>
-              {t("newConv.connectOr")}
+              {DESKTOP_DOWNLOAD_URL && (
+                <>
+                  <a
+                    href={DESKTOP_DOWNLOAD_URL}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="font-medium text-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:decoration-foreground"
+                  >
+                    {t("newConv.downloadDesktop")}
+                  </a>
+                  {t("newConv.connectOr")}
+                </>
+              )}
               <button
                 type="button"
                 onClick={() => openRegisterDevice("cli")}

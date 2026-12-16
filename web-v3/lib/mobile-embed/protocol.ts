@@ -161,6 +161,13 @@ export interface ChromeActionTriggerMessage {
   v: 3
   type: "chrome.action_trigger"
   action_id: string
+  /**
+   * One-shot token echoing the `action_nonce` of the `chrome.actions` declaration this tap belongs to. Required for
+   * side-effecting actions on any channel whose sender cannot be authenticated by the platform (the browser
+   * harness); the native hosts (iOS/Android) reach `window.aa.receive` from the app itself and are trusted by
+   * construction, so older native builds that omit it keep working.
+   */
+  nonce?: string
 }
 
 export interface AapSnapshotMessage {
@@ -319,6 +326,8 @@ export interface ChromeActionsMessage {
   title?: string
   subtitle?: string
   actions: NativeBarAction[]
+  /** Fresh one-shot token for the `chrome.action_trigger` taps that answer this declaration. */
+  action_nonce?: string
 }
 
 export interface ChromeModalMessage {
@@ -553,6 +562,239 @@ export type WebToNativePayload = WebToNativeMessage extends infer M
     : never
   : never
 
+export const MAX_BATCH_MESSAGES = 256
+const MAX_STRING_FIELD = 512
+const MAX_NONCE_FIELD = 128
+
+/** Every native→web message type of `aa.native/3`. Exhaustive by construction: the union below is checked against it. */
+export const NATIVE_TO_WEB_MESSAGE_TYPES = [
+  "batch",
+  "chrome.theme",
+  "chrome.locale",
+  "chrome.prefs",
+  "chrome.route",
+  "chrome.action_trigger",
+  "aap.snapshot",
+  "aap.event",
+  "aap.older",
+  "aap.cached",
+  "scroll",
+  "term.key",
+  "term.snapshot",
+  "term.output",
+  "term.control",
+  "term.rejected",
+  "term.exit",
+  "term.closed",
+  "rpc.unary.result",
+  "rpc.stream.frame",
+  "rpc.stream.close",
+  "http.response",
+  "ui.result",
+] as const
+
+export type NativeToWebMessageType = (typeof NATIVE_TO_WEB_MESSAGE_TYPES)[number]
+
+/**
+ * Compile-time coverage guard. Its constraint only accepts a `NativeToWebMessageType`, and `parseNativeMessage`
+ * feeds it `NonBatchNativeMessage["type"]`: adding a native→web message type to the union without adding it to
+ * `NATIVE_TO_WEB_MESSAGE_TYPES` (and therefore to the validator) fails typecheck instead of silently dropping the
+ * message at runtime.
+ */
+type NativeTypeCoverage<T extends NativeToWebMessageType> = T
+
+const NATIVE_TO_WEB_TYPE_SET: ReadonlySet<string> = new Set(NATIVE_TO_WEB_MESSAGE_TYPES)
+
+/**
+ * Shape of an action id: lowercase words joined by `.`, `_` or `-` (`profile.save`, `open`, `new-folder`), the form
+ * every `chrome.actions` declaration in this app uses. It is not the allowlist itself — the bridge accepts only ids
+ * it declared — but it rejects arbitrary attacker strings early, before they reach a subscriber.
+ */
+export const CHROME_ACTION_ID_PATTERN = /^[a-z][a-z0-9]*(?:[._:-][a-z0-9]+)*$/
+const MAX_ACTION_ID_LENGTH = 64
+
+/** Opaque one-shot token format (a UUID from `lib/crypto/webcrypto`, or any 8–128 char token). */
+export const BRIDGE_NONCE_PATTERN = /^[A-Za-z0-9_-]{8,128}$/
+
+/** Actions that write or apply model-gateway configuration: they change what every agent run is sent. */
+export const SIDE_EFFECTING_CHROME_ACTION_IDS: ReadonlySet<string> = new Set([
+  "profile.save",
+  "profile.apply",
+])
+
+const TERM_FRAME_TYPES: ReadonlySet<string> = new Set([
+  "term.snapshot",
+  "term.output",
+  "term.control",
+  "term.rejected",
+  "term.exit",
+  "term.closed",
+])
+
+const BRIDGE_ROUTE_KINDS: ReadonlySet<string> = new Set([
+  "chat",
+  "device",
+  "device_settings",
+  "drive",
+  "panel",
+  "providers",
+])
+
+const BRIDGE_COLOR_SCHEMES: ReadonlySet<string> = new Set(["light", "dark"])
+const CHROME_DETAILS: ReadonlySet<string> = new Set(["minimal", "compact", "normal", "verbose"])
+const SEND_WHILE_RUNNING: ReadonlySet<string> = new Set(["queue", "steer"])
+const SCROLL_TARGETS: ReadonlySet<string> = new Set(["bottom", "top"])
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isBoundedString(value: unknown, max = MAX_STRING_FIELD): value is string {
+  return typeof value === "string" && value.length > 0 && value.length <= max
+}
+
+function isOptionalBoundedString(value: unknown, max = MAX_STRING_FIELD): boolean {
+  return value === undefined || isBoundedString(value, max)
+}
+
+function isOptionalBoolean(value: unknown): boolean {
+  return value === undefined || typeof value === "boolean"
+}
+
+function isOptionalOneOf(value: unknown, allowed: ReadonlySet<string>): boolean {
+  return value === undefined || (typeof value === "string" && allowed.has(value))
+}
+
+function isIdentity(value: unknown): value is string {
+  return isBoundedString(value, 256)
+}
+
+/** Validate a `chrome.theme` payload (also used for the theme carried by other chrome messages). */
+function isValidTheme(rec: Record<string, unknown>): boolean {
+  if (typeof rec.scheme !== "string" || !BRIDGE_COLOR_SCHEMES.has(rec.scheme)) return false
+  if (typeof rec.font_scale !== "number" || !Number.isFinite(rec.font_scale)) return false
+  if (typeof rec.reduce_motion !== "boolean" || typeof rec.high_contrast !== "boolean") return false
+  const insets = rec.insets
+  if (!isRecord(insets)) return false
+  for (const key of ["top", "bottom", "left", "right"] as const) {
+    if (typeof insets[key] !== "number" || !Number.isFinite(insets[key])) return false
+  }
+  return true
+}
+
+function isValidRoute(rec: Record<string, unknown>): boolean {
+  if (typeof rec.kind !== "string" || !BRIDGE_ROUTE_KINDS.has(rec.kind)) return false
+  for (const key of [
+    "device_id",
+    "session_id",
+    "tab",
+    "path",
+    "slot_id",
+    "terminal_id",
+    "me",
+    "user_id",
+  ] as const) {
+    if (!isOptionalBoundedString(rec[key], 2048)) return false
+  }
+  for (const key of ["readonly", "encrypted", "paired"] as const) {
+    if (!isOptionalBoolean(rec[key])) return false
+  }
+  if (rec.devices !== undefined && !Array.isArray(rec.devices)) return false
+  return true
+}
+
+function isValidChromePrefs(rec: Record<string, unknown>): boolean {
+  if (!isOptionalOneOf(rec.detail, CHROME_DETAILS)) return false
+  if (!isOptionalOneOf(rec.send_while_running, SEND_WHILE_RUNNING)) return false
+  for (const key of [
+    "auto_reorder_session_on_send",
+    "auto_reorder_project_on_send",
+    "notifications_enabled",
+    "notify_only_when_background",
+    "notify_sound",
+    "notify_on_approval",
+    "notify_on_complete",
+    "notify_on_error",
+  ] as const) {
+    if (!isOptionalBoolean(rec[key])) return false
+  }
+  return true
+}
+
+/** `chrome.action_trigger`: the one message that can make the web app act, so its fields are checked tightly. */
+function isValidChromeActionTrigger(rec: Record<string, unknown>): boolean {
+  const actionId = rec.action_id
+  if (
+    typeof actionId !== "string" ||
+    actionId.length === 0 ||
+    actionId.length > MAX_ACTION_ID_LENGTH ||
+    !CHROME_ACTION_ID_PATTERN.test(actionId)
+  ) {
+    return false
+  }
+  if (rec.nonce === undefined) return true
+  return (
+    typeof rec.nonce === "string" &&
+    rec.nonce.length <= MAX_NONCE_FIELD &&
+    BRIDGE_NONCE_PATTERN.test(rec.nonce)
+  )
+}
+
+function isValidSessionEnvelope(rec: Record<string, unknown>, payloadKey: string): boolean {
+  if (!isIdentity(rec.device_id) || !isIdentity(rec.session_id)) return false
+  if (rec[payloadKey] === undefined) return false
+  return isRecord(rec[payloadKey])
+}
+
+function validateNonBatchMessage(rec: Record<string, unknown>, type: NativeTypeCoverage<NonBatchNativeMessage["type"]>): boolean {
+  if (type === "chrome.theme") return isValidTheme(rec)
+  if (type === "chrome.locale") return isBoundedString(rec.locale, 64)
+  if (type === "chrome.prefs") return isValidChromePrefs(rec)
+  if (type === "chrome.route") return isValidRoute(rec)
+  if (type === "chrome.action_trigger") return isValidChromeActionTrigger(rec)
+  if (type === "aap.snapshot" || type === "aap.cached") {
+    if (!isValidSessionEnvelope(rec, "snapshot")) return false
+    return type === "aap.cached" ? isOptionalBoolean(rec.stale) : true
+  }
+  if (type === "aap.event") return isValidSessionEnvelope(rec, "event")
+  if (type === "aap.older") return isValidSessionEnvelope(rec, "slice")
+  if (type === "scroll") return typeof rec.to === "string" && SCROLL_TARGETS.has(rec.to)
+  if (type === "term.key") {
+    if (!isBoundedString(rec.key, 64)) return false
+    return isOptionalBoolean(rec.ctrl) && isOptionalBoolean(rec.alt) && isOptionalBoolean(rec.shift)
+  }
+  if (TERM_FRAME_TYPES.has(type)) {
+    return isOptionalBoundedString(rec.terminal_id, 256) && isOptionalBoundedString(rec.id, 256)
+  }
+  if (type === "rpc.unary.result") {
+    if (!isBoundedString(rec.req_id, 256) || typeof rec.ok !== "boolean") return false
+    return isOptionalBoundedString(rec.error_code, 256) && isOptionalBoundedString(rec.error_message, 2048)
+  }
+  if (type === "rpc.stream.frame") {
+    return isBoundedString(rec.stream_id, 256) && rec.item !== undefined
+  }
+  if (type === "rpc.stream.close") {
+    if (!isBoundedString(rec.stream_id, 256)) return false
+    return isOptionalBoundedString(rec.error_code, 256) && isOptionalBoundedString(rec.error_message, 2048)
+  }
+  if (type === "http.response") {
+    if (!isBoundedString(rec.req_id, 256)) return false
+    if (typeof rec.status !== "number" || !Number.isFinite(rec.status)) return false
+    if (rec.headers !== undefined && !isRecord(rec.headers)) return false
+    if (rec.body_base64 !== undefined && typeof rec.body_base64 !== "string") return false
+    return isOptionalBoundedString(rec.body_blob_url, 4096) && isOptionalBoundedString(rec.error, 2048)
+  }
+  if (type === "ui.result") {
+    return isBoundedString(rec.req_id, 256) && (rec.result === undefined || isRecord(rec.result))
+  }
+  // Unknown types are rejected: the switch above must stay exhaustive with NATIVE_TO_WEB_MESSAGE_TYPES.
+  return false
+}
+
+/**
+ * Parse and validate a native→web message. Returns `null` for anything that is not a well-formed message of a
+ * known type; callers must treat `null` as "drop silently".
+ */
 export function parseNativeMessage(raw: unknown): NativeToWebMessage | null {
   let obj: unknown = raw
   if (typeof raw === "string") {
@@ -562,10 +804,21 @@ export function parseNativeMessage(raw: unknown): NativeToWebMessage | null {
       return null
     }
   }
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null
+  if (!isRecord(obj)) return null
   const rec = obj as Record<string, unknown>
   if (rec.v !== BRIDGE_PROTOCOL_VERSION || typeof rec.type !== "string" || !rec.type) {
     return null
   }
+  if (!NATIVE_TO_WEB_TYPE_SET.has(rec.type)) return null
+  if (rec.type === "batch") {
+    const messages = rec.messages
+    if (!Array.isArray(messages) || messages.length > MAX_BATCH_MESSAGES) return null
+    // Nested batches are not part of the protocol (the native host coalesces one frame into one batch).
+    for (const inner of messages) {
+      if (!isRecord(inner) || inner.type === "batch") return null
+    }
+    return rec as unknown as NativeToWebMessage
+  }
+  if (!validateNonBatchMessage(rec, rec.type as NativeTypeCoverage<NonBatchNativeMessage["type"]>)) return null
   return rec as unknown as NativeToWebMessage
 }

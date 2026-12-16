@@ -16,10 +16,10 @@ import {
 import { Input } from "@/components/ui/input"
 import {
   detectTokensRegion,
+  isTokensNotConfiguredError,
   launchTokensAuthorize,
-  resolveAvailableTokensSites,
+  resolveTokensConnectAvailability,
   startTokensConnect,
-  TOKENS_SITES,
   tokensHostLabel,
 } from "@/lib/assistant/tokens"
 import { useAssistant } from "@/lib/state/assistant-context"
@@ -46,9 +46,10 @@ function CountdownBadge({ expiresAt }: { expiresAt: number }) {
 
 /**
  * Unified modal for connecting Tokens Anywhere:
- *   - Desktop (RFC 8628 Device Flow): choose Global (`.com`), China (`.cn`), or custom URL, then wait for approval.
- *   - Web (OAuth 2.0 PKCE): choose from the control-plane configured sites (e.g. Global `.com` / China `.cn`)
- *     and redirect straight to the selected site's authorize page.
+ *   - Desktop (RFC 8628 Device Flow): pick an advertised site or type a custom URL, then wait for approval.
+ *   - Web (OAuth 2.0 PKCE): pick an advertised site and redirect straight to its authorize page.
+ * Sites are never baked in: they come from the control plane's `available_sites` (or the user's own
+ * URL), so a self-hosted deployment only shows hosts it actually owns.
  */
 export function TokensConnectDialog({
   open,
@@ -115,7 +116,13 @@ export function TokensConnectDialog({
       await launchTokensAuthorize(url)
     } catch (err) {
       setRedirectingSite(null)
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(
+        isTokensNotConfiguredError(err)
+          ? t("assistant.tokensNotConfigured")
+          : err instanceof Error
+            ? err.message
+            : String(err)
+      )
     }
   }
 
@@ -132,7 +139,12 @@ export function TokensConnectDialog({
   }
 
   const activeHost = tokensDeviceFlow ? tokensHostLabel(tokensDeviceFlow.tokensUrl) : ""
-  const webSites = canUseDeviceFlow ? [] : resolveAvailableTokensSites(tokensStatus)
+  const { configured, sites, canConnect, hint } = resolveTokensConnectAvailability(
+    tokensStatus,
+    canUseDeviceFlow
+  )
+  // Without any advertised site the URL field is the primary (and only) way in, so show it directly.
+  const showCustomForm = canConnect && (showCustom || sites.length === 0)
 
   const siteLabel = (site: string) => {
     const region = detectTokensRegion(site)
@@ -153,96 +165,82 @@ export function TokensConnectDialog({
 
         {!tokensDeviceFlow ? (
           <div className="space-y-3 pt-1">
-            <div className="space-y-2.5">
-              {canUseDeviceFlow ? (
-                <>
-                  <Button
-                    type="button"
-                    variant="default"
-                    className="h-12 w-full justify-between rounded-xl px-4"
-                    onClick={() => void handleStart(TOKENS_SITES.com)}
-                  >
-                    <span className="font-medium">{t("assistant.tokensSiteComTitle")}</span>
-                    <span className="font-mono text-xs opacity-75">tokens-anywhere.com</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    className="h-12 w-full justify-between rounded-xl px-4"
-                    onClick={() => void handleStart(TOKENS_SITES.cn)}
-                  >
-                    <span className="font-medium">{t("assistant.tokensSiteCnTitle")}</span>
-                    <span className="font-mono text-xs text-muted-foreground">tokens-anywhere.cn</span>
-                  </Button>
-                </>
-              ) : (
-                webSites.map((site, idx) => {
-                  const isBusy = redirectingSite === site
-                  const isPrimary = idx === 0
-                  return (
-                    <Button
-                      key={site}
-                      type="button"
-                      variant={isPrimary ? "default" : "outline"}
-                      disabled={redirectingSite !== null}
-                      className="h-12 w-full justify-between rounded-xl px-4"
-                      onClick={() => void handleStart(site)}
-                    >
-                      <span className="flex items-center gap-2 font-medium">
-                        {isBusy && <LoaderCircleIcon className="size-3.5 animate-spin" />}
-                        {siteLabel(site)}
-                      </span>
-                      <span
-                        className={
-                          isPrimary
-                            ? "font-mono text-xs opacity-75"
-                            : "font-mono text-xs text-muted-foreground"
-                        }
+            {!configured ? (
+              <p className="rounded-xl bg-muted/45 px-4 py-3 text-sm leading-relaxed text-muted-foreground">
+                {hint || t("assistant.tokensNotConfigured")}
+              </p>
+            ) : (
+              <>
+                <div className="space-y-2.5">
+                  {sites.map((site, idx) => {
+                    const isBusy = redirectingSite === site
+                    const isPrimary = idx === 0
+                    return (
+                      <Button
+                        key={site}
+                        type="button"
+                        variant={isPrimary ? "default" : "outline"}
+                        disabled={redirectingSite !== null}
+                        className="h-12 w-full justify-between rounded-xl px-4"
+                        onClick={() => void handleStart(site)}
                       >
-                        {tokensHostLabel(site)}
-                      </span>
-                    </Button>
-                  )
-                })
-              )}
-            </div>
-
-            {canUseDeviceFlow &&
-              (!showCustom ? (
-                <div className="flex justify-center pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setShowCustom(true)}
-                    className="rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
-                  >
-                    {t("assistant.tokensCustomToggle")}
-                  </button>
+                        <span className="flex items-center gap-2 font-medium">
+                          {isBusy && <LoaderCircleIcon className="size-3.5 animate-spin" />}
+                          {siteLabel(site)}
+                        </span>
+                        <span
+                          className={
+                            isPrimary
+                              ? "font-mono text-xs opacity-75"
+                              : "font-mono text-xs text-muted-foreground"
+                          }
+                        >
+                          {tokensHostLabel(site)}
+                        </span>
+                      </Button>
+                    )
+                  })}
                 </div>
-              ) : (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault()
-                    const trimmed = customUrl.trim()
-                    if (!/^https?:\/\/\S+$/i.test(trimmed)) {
-                      toast.error(t("assistant.tokensInvalidUrl"))
-                      return
-                    }
-                    void handleStart(trimmed)
-                  }}
-                  className="flex items-center gap-2 pt-1"
-                >
-                  <Input
-                    value={customUrl}
-                    onChange={(e) => setCustomUrl(e.target.value)}
-                    placeholder={t("assistant.tokensSiteCustomPlaceholder")}
-                    className="h-9 flex-1 font-mono text-sm"
-                    autoFocus
-                  />
-                  <Button type="submit" size="sm" disabled={!customUrl.trim()}>
-                    {t("common.connect")}
-                  </Button>
-                </form>
-              ))}
+
+                {showCustomForm ? (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault()
+                      const trimmed = customUrl.trim()
+                      if (!/^https?:\/\/\S+$/i.test(trimmed)) {
+                        toast.error(t("assistant.tokensInvalidUrl"))
+                        return
+                      }
+                      void handleStart(trimmed)
+                    }}
+                    className="flex items-center gap-2 pt-1"
+                  >
+                    <Input
+                      value={customUrl}
+                      onChange={(e) => setCustomUrl(e.target.value)}
+                      placeholder={t("assistant.tokensSiteCustomPlaceholder")}
+                      className="h-9 flex-1 font-mono text-sm"
+                      autoFocus
+                    />
+                    <Button type="submit" size="sm" disabled={!customUrl.trim()}>
+                      {t("common.connect")}
+                    </Button>
+                  </form>
+                ) : (
+                  canUseDeviceFlow && (
+                    <div className="flex justify-center pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowCustom(true)}
+                        className="rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"
+                      >
+                        {t("assistant.tokensCustomToggle")}
+                      </button>
+                    </div>
+                  )
+                )}
+              </>
+            )}
           </div>
         ) : (
           <div className="space-y-4 pt-1">

@@ -45,6 +45,34 @@ export interface BridgeOptions {
   channel?: Channel
   /** Report a dropped message (bad JSON, wrong version). Default: console.warn. */
   onDrop?: (reason: string, raw: unknown) => void
+  /**
+   * Origin web → native messages are posted to on the browser channel. Resolved from the embedding page's
+   * `document.referrer` when omitted; the harness passes the dev-server origin explicitly.
+   */
+  targetOrigin?: string
+}
+
+/**
+ * Origin web → native messages belong to, if it can be known without configuration: the embedding page
+ * (`document.referrer`) or, when this document is top-level, its own origin. `null` means "cannot know" — the
+ * caller then posts to `"*"`, which only happens for the non-DOM hosts the tests use.
+ */
+function detectEmbeddingOrigin(): string | null {
+  try {
+    if (typeof document !== "undefined" && document.referrer) {
+      const origin = new URL(document.referrer).origin
+      if (origin && origin !== "null") return origin
+    }
+  } catch {
+    // Fall through to the own-origin fallback.
+  }
+  try {
+    const own = globalThis.location?.origin
+    if (own && own !== "null") return own
+  } catch {
+    // No location (Node hosts).
+  }
+  return null
 }
 
 export class Bridge {
@@ -67,7 +95,15 @@ export class Bridge {
     const receive = (message: unknown) => this.receive(message)
     this.host.aa = { receive, bridge: this }
     if (this.channel === "browser" && this.host.addEventListener) {
-      this.onWindowMessage = (event) => this.receive(event.data)
+      this.onWindowMessage = (event) => {
+        // The browser channel is `parent.postMessage`. A page nested inside this document (a sandboxed preview) is a
+        // child, not `parent`, and must never be able to pose as the native host.
+        const source = event.source as unknown
+        const parent = this.host.parent as { postMessage?: unknown } | undefined
+        const parentKnown = Boolean(parent && typeof parent === "object")
+        if (source !== undefined && parentKnown && source !== parent) return
+        this.receive(event.data)
+      }
       this.host.addEventListener("message", this.onWindowMessage)
     }
     return this
@@ -101,7 +137,8 @@ export class Bridge {
         return
       case "browser": {
         const parent = host.parent as { postMessage?: (m: unknown, o: string) => void } | undefined
-        parent?.postMessage?.(full, "*")
+        // Address the embedding page specifically; `"*"` would hand this page's frames to any embedder.
+        parent?.postMessage?.(full, this.opts.targetOrigin ?? detectEmbeddingOrigin() ?? "*")
         return
       }
       case "none":

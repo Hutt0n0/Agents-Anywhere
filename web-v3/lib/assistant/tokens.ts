@@ -4,6 +4,7 @@
 // Matches `anywhere-tokenhub/docs/oauth-provider-design.md` & `oauth-web-apps.md`.
 
 import {
+  ControlApiError,
   deleteAssistantTokens,
   fetchAssistantTokens,
   putAssistantTokens,
@@ -32,13 +33,23 @@ export type ModelFormat = AssistantModelPref["format"]
 
 export type TokensRegion = "cn" | "com" | "custom"
 
-export const TOKENS_SITES = {
-  cn: "https://tokens-anywhere.cn",
-  com: "https://tokens-anywhere.com",
-} as const
+/**
+ * Optional built-in Tokens Anywhere site origins.
+ *
+ * Nothing is baked in: a self-hosted deployment either advertises its own sites through the
+ * control plane (`available_sites` on `/assistant/tokens`) or lets the user type a site origin.
+ * Empty strings mean "no such built-in site", and the UI hides the corresponding entry point.
+ */
+export const TOKENS_SITES: { cn: string; com: string } = {
+  cn: "",
+  com: "",
+}
 
 export const DEFAULT_DEVICE_CLIENT_ID = "aa-desktop"
 export const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
+
+/** Error code returned by control planes that did not configure a Tokens Anywhere site. */
+export const TOKENS_NOT_CONFIGURED_ERROR_CODE = "tokens_not_configured"
 
 export function normalizeTokensOrigin(raw: string): string {
   const trimmed = raw.trim()
@@ -57,10 +68,11 @@ export function normalizeTokensOrigin(raw: string): string {
 }
 
 export function detectTokensRegion(tokensUrl: string | null | undefined): TokensRegion {
-  if (!tokensUrl) return "cn"
+  if (!tokensUrl) return "custom"
   const clean = tokensUrl.trim().replace(/\/+$/, "").toLowerCase()
-  if (clean === TOKENS_SITES.cn) return "cn"
-  if (clean === TOKENS_SITES.com) return "com"
+  if (!clean) return "custom"
+  if (TOKENS_SITES.cn && clean === TOKENS_SITES.cn.toLowerCase()) return "cn"
+  if (TOKENS_SITES.com && clean === TOKENS_SITES.com.toLowerCase()) return "com"
   return "custom"
 }
 
@@ -87,6 +99,59 @@ export function resolveAvailableTokensSites(
   for (const s of status?.available_sites ?? []) add(s)
   if (out.length === 0) add(status?.tokens_url)
   return out
+}
+
+/**
+ * Whether this deployment configured its own Tokens Anywhere site.
+ *
+ * Control planes report it as `configured`; older servers do not send the field at all, so anything
+ * other than an explicit `false` is treated as configured and the UI keeps working with them.
+ */
+export function isTokensConfigured(
+  status: Pick<AssistantTokensView, "configured"> | null | undefined
+): boolean {
+  return status?.configured !== false
+}
+
+/**
+ * True when the control plane refused a managed-key write with 503 `tokens_not_configured`, i.e. the
+ * deployment never set `AA_CONTROL_TOKENS_URL` / `AA_CONTROL_TOKENS_CLIENT_ID`. Callers show
+ * "this server is not configured" instead of a generic network failure.
+ */
+export function isTokensNotConfiguredError(err: unknown): boolean {
+  return err instanceof ControlApiError && err.code === TOKENS_NOT_CONFIGURED_ERROR_CODE
+}
+
+export interface TokensConnectAvailability {
+  /** The deployment configured its own site; `false` disables every connect entry point. */
+  configured: boolean
+  /** Site origins offered as one-click choices (control plane `available_sites`). */
+  sites: string[]
+  /** Whether a "connect Tokens Anywhere" entry point should be rendered at all. */
+  canConnect: boolean
+  /** Server-provided explanation to show when `configured` is false (may be empty). */
+  hint: string
+}
+
+/**
+ * Single source of truth for the Tokens Anywhere entry points (settings, Orches, dialog).
+ *
+ * Nothing is baked in: sites come from the control plane or from a URL the user types, and an
+ * unconfigured deployment hides the entry instead of pointing at a host the deployment does not own.
+ * Desktop keeps the RFC 8628 device flow, which talks to the site directly and needs no server config.
+ */
+export function resolveTokensConnectAvailability(
+  status: AssistantTokensView | null | undefined,
+  canUseDeviceFlow: boolean
+): TokensConnectAvailability {
+  const sites = resolveAvailableTokensSites(status)
+  const configured = isTokensConfigured(status)
+  return {
+    configured,
+    sites,
+    canConnect: configured && Boolean(canUseDeviceFlow || (sites.length > 0 && status?.client_id)),
+    hint: (status?.hint ?? "").trim(),
+  }
 }
 
 export interface TokensDeviceSession {

@@ -687,9 +687,11 @@ export function PdfFileViewer({
  * Isolated opaque-origin sandbox policy for HTML previews.
  * Strictly omits `allow-same-origin`, `allow-top-navigation`, and `allow-modals` so previewed HTML can never
  * read parent DOM, `window.aaDesktop`, `localStorage`, IndexedDB vaults, or cookies on either Desktop or Web.
+ * Also omits `allow-popups-to-escape-sandbox`: without it a `target="_blank"` link opens still sandboxed in the
+ * same opaque origin, instead of a real popup the previewed HTML could use to escape its sandbox.
  */
 export const HTML_PREVIEW_SANDBOX_SCRIPTS =
-  "allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox"
+  "allow-scripts allow-forms allow-popups"
 export const HTML_PREVIEW_SANDBOX_STATIC = ""
 
 export const HtmlFileViewer = memo(function HtmlFileViewer({

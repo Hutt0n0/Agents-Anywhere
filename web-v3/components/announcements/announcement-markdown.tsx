@@ -7,15 +7,7 @@ import { ThreadEnvContext, type OpenTarget, type ThreadEnv } from "@/components/
 import { Markdown } from "@/components/conversation/markdown"
 import { useI18n } from "@/components/i18n-provider"
 import { getDesktopBridge } from "@/lib/platform/desktop"
-
-function isSafeExternalUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw)
-    return parsed.protocol === "https:" || parsed.protocol === "http:" || parsed.protocol === "mailto:"
-  } catch {
-    return false
-  }
-}
+import { isSafeExternalUrl } from "@/lib/platform/safe-url"
 
 /**
  * Renders `<Markdown>` outside a conversation thread with a real `ThreadEnvContext`

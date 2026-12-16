@@ -32,7 +32,8 @@ import { Input } from "@/components/ui/input"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { isDeclineAction } from "@/lib/aap/interactions"
 import type { FormField, InteractionAction } from "@/lib/aap/web-client"
-import { getDesktopBridge } from "@/lib/platform/desktop"
+import { openExternalUrl } from "@/lib/platform/desktop"
+import { safeAgentUrl } from "@/lib/platform/safe-url"
 import { guardImeFormEnter, isImeComposing } from "@/lib/ui/ime"
 import type { Message, PendingRequest, ToolPart } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
@@ -56,13 +57,14 @@ function toolFor(messages: Message[], request: PendingRequest): ToolPart | undef
   return undefined
 }
 
+/**
+ * `open_url` comes from the Agent, so it gets the strictest rule of all: `https:` only, and nothing is opened when
+ * the URL is not one. `openExternalUrl` applies the shared http/https/mailto allowlist after this check.
+ */
 function openExternalLink(url: string) {
-  const bridge = getDesktopBridge()
-  if (bridge) {
-    void bridge.openExternal(url)
-  } else {
-    window.open(url, "_blank", "noopener,noreferrer")
-  }
+  const safe = safeAgentUrl(url)
+  if (!safe) return
+  openExternalUrl(safe)
 }
 
 type DecisionItem =

@@ -27,6 +27,7 @@ import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { getControlledModeSupport } from "@/lib/assistant/controlled-mode"
+import { resolveCliServerOrigin } from "@/lib/cli-commands"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import { deviceInfoCache } from "@/lib/workbench/device-info"
@@ -400,13 +401,18 @@ export function SettingsDeveloperSection() {
         <Card>
           <Row
             label={t("settings.developer.serverUrl")}
-            hint={activeAccount?.serverUrl || status?.server_url || t("settings.developer.notConnected")}
+            hint={
+              resolveCliServerOrigin(activeAccount?.serverUrl || status?.server_url) ||
+              t("settings.developer.notConnected")
+            }
           >
-            {(activeAccount?.serverUrl || status?.server_url) && (
+            {resolveCliServerOrigin(activeAccount?.serverUrl || status?.server_url) && (
               <Button
                 variant="outline"
                 size="sm"
-                onClick={() => copy(activeAccount?.serverUrl || status?.server_url || "")}
+                onClick={() =>
+                  copy(resolveCliServerOrigin(activeAccount?.serverUrl || status?.server_url))
+                }
               >
                 <CopyIcon className="size-3.5" aria-hidden="true" />
                 {t("common.copy")}

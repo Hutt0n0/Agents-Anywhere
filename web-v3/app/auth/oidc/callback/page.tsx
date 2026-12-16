@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button"
 import { completeOidcCallback } from "@/lib/auth/oidc"
 import { APP_CONFIG } from "@/lib/config"
 import { useWorkbench } from "@/lib/state/workbench-context"
+import { assertSameOriginPath } from "@/lib/url/same-origin-path"
 
 function OidcCallbackInner() {
   const { t } = useI18n()
@@ -38,7 +39,8 @@ function OidcCallbackInner() {
       try {
         const { session, returnTo } = await completeOidcCallback({ code, state })
         await saveOidcAccount(session)
-        router.replace(returnTo || "/")
+        // Defence in depth: `returnTo` came back from persisted pending-flow storage.
+        router.replace(assertSameOriginPath(returnTo || "/"))
       } catch (err) {
         setError(err instanceof Error ? err.message : t("signIn.callbackFailed"))
       }

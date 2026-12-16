@@ -31,7 +31,8 @@ import type {
   PreviewInfo,
 } from "@/lib/mesh/device-tunnel"
 import { openContextMenu } from "@/lib/platform/context-menu"
-import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
+import { isDesktopApp, openExternalUrl } from "@/lib/platform/desktop"
+import { isSafePreviewUrl } from "@/lib/platform/safe-url"
 import { isNativeMobileBridgeActive, nativeOpenPreview } from "@/lib/mobile-embed/native-ui"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
@@ -206,16 +207,13 @@ export function DevicePreviewsPanel({
   }, [device, frpAvailable, reload, tunnelManager])
 
   const openExternal = (url: string) => {
+    // The URL originated on a paired device: allowlist the protocol before handing it to the host shell.
+    if (!isSafePreviewUrl(url)) return
     if (isNativeMobileBridgeActive()) {
       nativeOpenPreview(url)
       return
     }
-    const bridge = getDesktopBridge()
-    if (bridge) {
-      void bridge.openExternal(url)
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer")
-    }
+    openExternalUrl(url)
   }
 
   const visitPreview = async (p: PreviewInfo) => {

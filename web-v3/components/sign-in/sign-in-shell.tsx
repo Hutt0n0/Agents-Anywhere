@@ -8,6 +8,7 @@ import { BrandWordmark } from "@/components/brand-wordmark"
 import { useI18n } from "@/components/i18n-provider"
 import { LanguageButton } from "@/components/language-menu"
 import { Button } from "@/components/ui/button"
+import { sameOriginPath } from "@/lib/url/same-origin-path"
 
 /** Consistent top-right controls shared across `/sign-in`, `/claim`, `/oauth/authorize`, and OIDC callback. */
 export function AuthHeaderActions({ children }: { children?: React.ReactNode }) {
@@ -49,11 +50,14 @@ export function SignInShell({
   children: React.ReactNode
   footer?: React.ReactNode
 }) {
+  // `homeHref` is the post-sign-in destination (`?next=`) on the sign-in pages: never let it render as an external
+  // link, whatever the caller passed.
+  const home = sameOriginPath(homeHref) ?? "/"
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="desktop-drag desktop-mac-standalone-header desktop-win-header-end flex h-14 shrink-0 items-center justify-between px-4">
         <Link
-          href={homeHref}
+          href={home}
           className="inline-flex h-8 items-center rounded-full px-2 text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <BrandWordmark size="sm" name={brandName} />

@@ -3,6 +3,8 @@
  * (shared across Desktop native WebContentsView and Web iframe modes).
  */
 
+import { sameOriginPath } from "@/lib/url/same-origin-path"
+
 const ALLOWED_PROTOCOLS = new Set(["http:", "https:"])
 const PORT_SHORTHAND_RE = /^:(\d{1,5})(\/.*)?$/u
 const HOST_PORT_RE =
@@ -95,8 +97,10 @@ export function stripEphemeralPreviewAuth(raw: string | undefined | null): strin
     const parsed = new URL(trimmed)
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined
     if (parsed.pathname === "/__aa/auth") {
+      // `next` comes off the wire: `//evil.example/phish` passes a bare `startsWith("/")` and would be resolved
+      // protocol-relative into another origin, so the same browser parser that resolves it decides.
       const nextParam = parsed.searchParams.get("next")
-      const cleanNext = nextParam && nextParam.startsWith("/") ? nextParam : "/"
+      const cleanNext = sameOriginPath(nextParam, parsed.origin) ?? "/"
       return new URL(cleanNext, parsed.origin).toString()
     }
     for (const key of EPHEMERAL_PREVIEW_AUTH_PARAMS) {
@@ -121,16 +125,21 @@ export function buildPreviewUrlWithPath(
     try {
       const parsed = new URL(sourceUrl)
       const combined = `${parsed.pathname || "/"}${parsed.search}${parsed.hash}`
-      if (combined.startsWith("/") && !combined.startsWith("/__aa/auth")) {
-        nextPath = combined
-      }
+      // A synced URL can carry a normalised `//host` pathname (`/..//evil`), which resolves off-origin when it is
+      // joined to the preview origin again: validate it with the parser instead of a `startsWith("/")` test.
+      const safePath =
+        combined.startsWith("/__aa/auth") ? null : sameOriginPath(combined, previewBaseUrl)
+      if (safePath) nextPath = safePath
     } catch {
       // Fall back to "/"
     }
   }
   try {
-    const displayUrl = new URL(nextPath, previewBaseUrl).toString()
-    return { displayUrl, nextPath }
+    const displayUrl = new URL(nextPath, previewBaseUrl)
+    const baseUrl = new URL(previewBaseUrl)
+    // Defence in depth: never hand back a URL on a different origin than the preview it was meant to open.
+    if (displayUrl.origin !== baseUrl.origin) return { displayUrl: previewBaseUrl, nextPath: "/" }
+    return { displayUrl: displayUrl.toString(), nextPath }
   } catch {
     return { displayUrl: previewBaseUrl, nextPath: "/" }
   }

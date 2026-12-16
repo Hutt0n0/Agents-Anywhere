@@ -29,6 +29,15 @@ export function hasSubtleCrypto(): boolean {
   return typeof crypto !== "undefined" && Boolean(crypto.subtle)
 }
 
+/**
+ * `crypto.subtle` when the current origin can actually use it, otherwise `null`. Never throws — for callers that
+ * degrade gracefully on an insecure origin (e.g. the vault's at-rest envelope encryption) instead of failing.
+ */
+export function optionalSubtleCrypto(): SubtleCrypto | null {
+  if (typeof crypto === "undefined" || !crypto.subtle) return null
+  return crypto.subtle
+}
+
 /** Return `crypto.subtle` or throw a clear actionable error when running on an insecure HTTP origin. */
 export function requireSubtleCrypto(feature = "Encryption"): SubtleCrypto {
   if (typeof crypto !== "undefined" && crypto.subtle) {

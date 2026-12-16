@@ -358,6 +358,8 @@ function localConnectionToView(conn: {
   connectedAt: number
 }): AssistantTokensView {
   return {
+    // A local device-flow connection is configured by the user directly, not by the deployment.
+    configured: true,
     connected: true,
     key: conn.key,
     prefix: conn.key.slice(0, 11),

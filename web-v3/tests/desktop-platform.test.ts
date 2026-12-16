@@ -46,11 +46,16 @@ afterEach(async () => {
 })
 
 describe("desktop platform bridge", () => {
-  it("is inert in the browser", async () => {
+  it("is inert in the browser apart from at-rest sealing", async () => {
     expect(clientPlatform()).toBe("web")
     expect(clientTrustTier()).toBe("web_browser")
     expect(controlFetchUrl("https://aa.example.com/auth/login")).toBe("https://aa.example.com/auth/login")
-    expect(await sealSecret("k", "v")).toBe("v")
+    // No OS keychain in a browser: secrets are envelope-encrypted for this profile instead of stored verbatim
+    // (`tests/security-token-envelope.test.ts` covers the crypto), and both shapes still round-trip.
+    const sealed = await sealSecret("k", "v")
+    expect(sealed).not.toBe("v")
+    expect(await openSecret("k", sealed)).toBe("v")
+    // A value written by an older build stays readable.
     expect(await openSecret("k", "v")).toBe("v")
   })
 

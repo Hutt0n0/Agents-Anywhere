@@ -313,7 +313,7 @@ describe("the layout saved with the conversation", () => {
     const second = addBrowserTab(
       opened.tabs,
       opened.active,
-      "https://abc.preview.agents-anywhere.com/dash?aa_preview_code=secret&tab=2",
+      "https://abc.preview.aa.example.test/dash?aa_preview_code=secret&tab=2",
       "Dashboard",
       nextId
     )
@@ -322,7 +322,7 @@ describe("the layout saved with the conversation", () => {
 
     // Metadata updates preserve reference when unchanged and update cleanly when changed.
     const same = setPanelTabBrowserMeta(second.tabs, "tab:b1", {
-      url: "https://abc.preview.agents-anywhere.com/dash?aa_preview_code=secret&tab=2",
+      url: "https://abc.preview.aa.example.test/dash?aa_preview_code=secret&tab=2",
       title: "Dashboard",
     })
     expect(same).toBe(second.tabs)
@@ -341,7 +341,7 @@ describe("the layout saved with the conversation", () => {
         {
           id: "tab:b1",
           kind: "browser",
-          url: "https://abc.preview.agents-anywhere.com/dash?tab=2",
+          url: "https://abc.preview.aa.example.test/dash?tab=2",
           title: "Dashboard",
         },
       ],
@@ -352,7 +352,7 @@ describe("the layout saved with the conversation", () => {
       {
         id: "tab:b1",
         kind: "browser",
-        url: "https://abc.preview.agents-anywhere.com/dash?tab=2",
+        url: "https://abc.preview.aa.example.test/dash?tab=2",
         title: "Dashboard",
       },
     ])
@@ -360,7 +360,7 @@ describe("the layout saved with the conversation", () => {
     // URL shorthand detection for new-tab omnibox.
     expect(isUrlLikeQuery(":3000")).toBe(true)
     expect(isUrlLikeQuery("localhost:5173/admin")).toBe(true)
-    expect(isUrlLikeQuery("https://v3.agents-anywhere.com")).toBe(true)
+    expect(isUrlLikeQuery("https://aa.example.test")).toBe(true)
     expect(isUrlLikeQuery("/Users/foo/bar.ts")).toBe(false)
     expect(isUrlLikeQuery("search term")).toBe(false)
   })

@@ -5,6 +5,7 @@
 // Nothing here talks to the network: parsing, sign-in round-trips and redirect URLs only.
 
 import type { McpConsentScopeView, McpScope } from "@/lib/types/v3"
+import { sameOriginPath } from "@/lib/url/same-origin-path"
 
 export const CONSENT_PATH = "/oauth/authorize"
 
@@ -60,13 +61,18 @@ export function parseAuthorizeQuery(params: URLSearchParams): ParsedAuthorizeReq
 }
 
 /**
- * Only same-origin absolute paths may be used as a post-sign-in destination
- * (rejects `https://…`, protocol-relative `//host` and `/\host`).
+ * Only same-origin absolute paths may be used as a post-sign-in destination.
+ *
+ * The decision is made by the browser's own URL parser (`sameOriginPath`), not by a character blacklist:
+ * `?next=/%09/evil.example` decodes to a real TAB, which the parser deletes, turning `"/\t/evil.example"` into the
+ * protocol-relative `"//evil.example"` — and `Next`'s router would then hard-navigate off-origin. `baseOrigin` is
+ * injectable so tests (and the desktop static export) can pin it; it defaults to this window's origin.
  */
-export function safeNextPath(next: string | null | undefined): string | null {
-  if (!next || !next.startsWith("/")) return null
-  if (next.startsWith("//") || next.startsWith("/\\")) return null
-  return next
+export function safeNextPath(
+  next: string | null | undefined,
+  baseOrigin?: string
+): string | null {
+  return sameOriginPath(next, baseOrigin)
 }
 
 /** `/sign-in` link that brings the user back to the exact consent URL afterwards. */

@@ -36,7 +36,8 @@ import { OrchesIcon } from "@/components/workbench/orches-icon"
 import { DESKTOP_DOWNLOAD_URL } from "@/components/workbench/register-device-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
 import { isLocalMcpAvailable } from "@/lib/assistant/local-mcp"
-import { formatCliLoginCommand } from "@/lib/cli-commands"
+import { formatCliLoginCommand, resolveCliServerOrigin } from "@/lib/cli-commands"
+import { APP_CONFIG } from "@/lib/config"
 import { ORCHES_SKILL_MD } from "@/lib/orches/skill-bundle"
 import { getDesktopBridge, type DesktopCliStatus } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -341,11 +342,11 @@ export function OrchesCliLanding({
     }
   }
 
-  const serverOrigin = activeAccount?.serverUrl
-    ? activeAccount.serverUrl.replace(/\/api\/control\/?$/, "")
-    : typeof window !== "undefined" && window.location.origin.startsWith("http")
-      ? window.location.origin
-      : "https://v3.agents-anywhere.com"
+  // No server address is baked in. Derive the origin shown in the copyable CLI command from, in order,
+  // the signed-in account, the explicitly configured cloud server, or the page origin. When nothing
+  // yields an origin we print the bare `login` command and let the CLI ask for `--server` instead of
+  // pointing at a host the deployment does not own.
+  const serverOrigin = resolveCliServerOrigin(activeAccount?.serverUrl ?? APP_CONFIG.cloudServerUrl)
 
   const headlessLoginCommand = formatCliLoginCommand("orches", serverOrigin)
   const manualCliCommands = `${headlessLoginCommand}\norches skill install`
@@ -595,21 +596,23 @@ export function OrchesCliLanding({
                 )
               ) : (
                 <>
-                  <Button
-                    size="lg"
-                    className="h-11 px-6 text-sm"
-                    render={
-                      <a
-                        href={DESKTOP_DOWNLOAD_URL}
-                        target="_blank"
-                        rel="noreferrer"
-                      />
-                    }
-                    nativeButton={false}
-                  >
-                    <DownloadIcon data-icon="inline-start" />
-                    {t("orches.downloadDesktop")}
-                  </Button>
+                  {DESKTOP_DOWNLOAD_URL && (
+                    <Button
+                      size="lg"
+                      className="h-11 px-6 text-sm"
+                      render={
+                        <a
+                          href={DESKTOP_DOWNLOAD_URL}
+                          target="_blank"
+                          rel="noreferrer"
+                        />
+                      }
+                      nativeButton={false}
+                    >
+                      <DownloadIcon data-icon="inline-start" />
+                      {t("orches.downloadDesktop")}
+                    </Button>
+                  )}
                   <Link
                     href="/"
                     className="inline-flex items-center gap-1.5 rounded-md py-1 text-sm font-medium text-foreground underline-offset-4 transition-colors hover:underline focus-visible:ring-2 focus-visible:ring-ring/40 focus-visible:outline-none"

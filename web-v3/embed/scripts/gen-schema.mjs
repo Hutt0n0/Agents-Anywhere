@@ -28,7 +28,7 @@ export function generateProtocolSchema() {
   const schema = generator.createSchema("BridgeMessage")
   return {
     $schema: "http://json-schema.org/draft-07/schema#",
-    $id: "https://agents-anywhere.dev/schemas/aa.render/2/protocol.schema.json",
+    $id: "https://aa.invalid/schemas/aa.render/2/protocol.schema.json",
     title: "aa.render/2 bridge messages",
     description:
       "Every message between the native iOS / Android apps and the WebView render bundle (docs/v3/mobile-bridge.md). Generated from web-v3/embed/src/protocol.ts by `corepack yarn embed:schema`; do not edit by hand.",

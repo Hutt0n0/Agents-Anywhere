@@ -25,6 +25,13 @@ import type {
   RevokePairedClientResponse,
 } from "@/lib/generated/local-admin"
 import type { DeviceMode, TrustTier } from "@/lib/types/v3"
+import { safeExternalUrl } from "@/lib/platform/safe-url"
+import {
+  browserEnvelope,
+  forgetSecretEnvelopeKey,
+  isSealedSecret,
+  warnEnvelopeOnce,
+} from "@/lib/platform/secret-envelope"
 
 export type {
   LocalAdminAccessToken,
@@ -564,14 +571,23 @@ export function isWindowsDesktop(): boolean {
   return platform === "win32"
 }
 
-/** Open an external URL via Electron shell in Desktop, or a safe new tab in the browser. */
-export function openExternalUrl(url: string): void {
+/**
+ * Open an external URL via Electron shell in Desktop, or a safe new tab in the browser.
+ *
+ * The URL may be model- or device-authored (an Agent's `open_url` action, a provider website), so the protocol is
+ * allowlisted first: `shell.openExternal` hands the string to the OS, where `javascript:`, `file:` or a custom
+ * scheme can start a local handler. Returns `false` when the URL was refused.
+ */
+export function openExternalUrl(url: string): boolean {
+  const safe = safeExternalUrl(url)
+  if (!safe) return false
   const bridge = getDesktopBridge()
   if (bridge) {
-    void bridge.openExternal(url)
-    return
+    void bridge.openExternal(safe)
+    return true
   }
-  window.open(url, "_blank", "noopener,noreferrer")
+  window.open(safe, "_blank", "noopener,noreferrer")
+  return true
 }
 
 /** Trust tier of this client for pinned E2EE devices: the desktop bundle is verified, a browser is not. */
@@ -682,12 +698,13 @@ const ephemeralDesktopSecrets = new Map<string, string>()
  * Move `value` into the OS keychain under `key` and return what IndexedDB should keep instead.
  * On Desktop when the OS keychain is unavailable (e.g. Linux `basic_text` refused per spec §2),
  * secrets are NEVER written to IndexedDB in plaintext — they live only in process memory for this session.
- * In a standard browser (`!bridge`), IndexedDB stores the value directly.
+ * In a standard browser (`!bridge`) the value is encrypted with this profile's non-extractable AES-GCM key
+ * (`lib/platform/secret-envelope.ts`) and IndexedDB keeps only the ciphertext.
  */
 export async function sealSecret(key: string, value: string | null | undefined): Promise<string | null> {
   if (value === null || value === undefined || value === "") return value ?? null
   const bridge = getDesktopBridge()
-  if (!bridge) return value
+  if (!bridge) return sealBrowserSecret(key, value)
   const available = await bridge.secureStore.available().catch(() => false)
   if (!available) {
     ephemeralDesktopSecrets.set(key, value)
@@ -699,18 +716,59 @@ export async function sealSecret(key: string, value: string | null | undefined):
 }
 
 /**
+ * Browser at-rest sealing.
+ *
+ * Encryption is defence in depth, never a precondition for using the app: when WebCrypto is unavailable
+ * (plain-HTTP origin, very old browser, WebView without WebCrypto) or the profile key cannot be created, the value
+ * is written the way it used to be and a single warning is logged — a login must not fail because of this.
+ */
+async function sealBrowserSecret(key: string, value: string): Promise<string> {
+  if (!browserEnvelope.available()) {
+    warnEnvelopeOnce(
+      "unavailable",
+      "WebCrypto is unavailable on this origin, so vault secrets are stored unencrypted in this browser."
+    )
+    return value
+  }
+  try {
+    return await browserEnvelope.seal(key, value)
+  } catch {
+    warnEnvelopeOnce(
+      "seal-failed",
+      "Sealing a vault secret failed, so it is stored unencrypted in this browser."
+    )
+    return value
+  }
+}
+
+/**
  * Resolve a value written by `sealSecret`.
  * Throws if the Desktop OS keychain fails to decrypt or is temporarily locked so callers do NOT mistake
  * transient keychain failures for a missing key and wipe paired device trust.
+ * Browser ciphertext that cannot be opened (profile key lost, row corrupted, vault copied from another profile)
+ * resolves to `null` instead of throwing, so callers take the signed-out path and never crash the UI.
  */
 export async function openSecret(key: string, stored: string | null | undefined): Promise<string | null> {
   if (stored === EPHEMERAL_SECRET_PLACEHOLDER) {
     return ephemeralDesktopSecrets.get(key) ?? null
   }
-  if (stored !== KEYCHAIN_PLACEHOLDER) return stored ?? null
-  const bridge = getDesktopBridge()
-  if (!bridge) return null
-  return bridge.secureStore.get(key)
+  if (stored === KEYCHAIN_PLACEHOLDER) {
+    const bridge = getDesktopBridge()
+    if (!bridge) return null
+    return bridge.secureStore.get(key)
+  }
+  if (stored === null || stored === undefined) return null
+  // Plaintext written by an older build (or the fallback above): returned as-is, the vault re-seals it on read.
+  if (!isSealedSecret(stored)) return stored
+  try {
+    return await browserEnvelope.open(key, stored)
+  } catch {
+    warnEnvelopeOnce(
+      "open-failed",
+      "A browser-encrypted vault secret could not be decrypted; treating it as signed out."
+    )
+    return null
+  }
 }
 
 export async function forgetSecret(key: string): Promise<void> {
@@ -718,6 +776,31 @@ export async function forgetSecret(key: string): Promise<void> {
   const bridge = getDesktopBridge()
   if (bridge) await bridge.secureStore.delete(key).catch(() => undefined)
 }
+
+/**
+ * True when a stored value is a secret an older build wrote in the clear and the vault should re-seal in place.
+ * Desktop markers (`@aa-desktop-*`) are excluded: those rows are already handled by the keychain, and re-sealing
+ * them on every read would add a keychain write per read.
+ */
+export function isLegacyPlaintextSecret(stored: string | null | undefined): stored is string {
+  return (
+    typeof stored === "string" &&
+    stored.length > 0 &&
+    !isSealedSecret(stored) &&
+    stored !== KEYCHAIN_PLACEHOLDER &&
+    stored !== EPHEMERAL_SECRET_PLACEHOLDER
+  )
+}
+
+/**
+ * Drop the browser profile's envelope key (factory reset). Anything sealed under it becomes unreadable, so the vault
+ * clears the rows that hold ciphertext first.
+ */
+export async function forgetBrowserSecretEnvelope(): Promise<void> {
+  await forgetSecretEnvelopeKey().catch(() => undefined)
+}
+
+export { isSealedSecret }
 
 /** Resolve the native OS file path for a dropped/picked File inside Electron (`webUtils.getPathForFile`). */
 export function getDesktopFilePath(file: File): string | null {

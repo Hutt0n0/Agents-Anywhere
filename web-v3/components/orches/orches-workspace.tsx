@@ -86,8 +86,9 @@ import {
 } from "@/lib/assistant/timeline-adapter"
 import {
   defaultThinkingForModel,
+  isTokensNotConfiguredError,
   launchTokensAuthorize,
-  resolveAvailableTokensSites,
+  resolveTokensConnectAvailability,
   startTokensConnect,
   type ModelFormat,
 } from "@/lib/assistant/tokens"
@@ -437,10 +438,14 @@ export function OrchesWorkspace({
 
   const [connectTokensOpen, setConnectTokensOpen] = useState(false)
 
-  const serverTokensSites = useMemo(() => resolveAvailableTokensSites(tokensStatus), [tokensStatus])
+  const tokensAvailability = useMemo(
+    () => resolveTokensConnectAvailability(tokensStatus, canUseDeviceFlow),
+    [canUseDeviceFlow, tokensStatus]
+  )
+  const serverTokensSites = tokensAvailability.sites
   const tokensClientId = tokensStatus?.client_id ?? null
-  const hasServerTokensConfig = Boolean(activeAccount && serverTokensSites.length > 0 && tokensClientId)
-  const canConnectTokens = canUseDeviceFlow || hasServerTokensConfig
+  const canConnectTokens = tokensAvailability.canConnect
+  const tokensUnconfigured = Boolean(tokensStatus) && !tokensAvailability.configured
 
   const handleConnectTokens = useCallback(
     async (overrideUrl?: string) => {
@@ -469,7 +474,13 @@ export function OrchesWorkspace({
         })
         await launchTokensAuthorize(url)
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err))
+        toast.error(
+          isTokensNotConfiguredError(err)
+            ? t("assistant.tokensNotConfigured")
+            : err instanceof Error
+              ? err.message
+              : String(err)
+        )
       }
     },
     [canUseDeviceFlow, serverTokensSites, startTokensDeviceConnect, t, tokensClientId]
@@ -1223,6 +1234,11 @@ export function OrchesWorkspace({
                         <p className="text-xs leading-relaxed text-muted-foreground">
                           {canConnectTokens ? t("assistant.noModelDesc") : t("assistant.byokDesc")}
                         </p>
+                        {tokensUnconfigured && (
+                          <p className="text-xs leading-relaxed text-muted-foreground">
+                            {tokensAvailability.hint || t("assistant.tokensNotConfigured")}
+                          </p>
+                        )}
                       </div>
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
                         {canConnectTokens && (

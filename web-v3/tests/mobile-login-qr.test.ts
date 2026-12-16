@@ -26,7 +26,7 @@ describe("QR matrix & SVG encoder (ISO/IEC 18004)", () => {
     const payload = JSON.stringify({
       type: "agents-anywhere.mobile-login",
       version: 3,
-      serverUrl: "https://v3.agents-anywhere.com/api/control",
+      serverUrl: "https://aa.example.test/api/control",
       userId: "usr_0192837465abcdef",
       userLabel: "李白 · Agents Anywhere (libai@example.com)",
       loginToken: "aaml_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-AbCdE",
@@ -48,8 +48,8 @@ describe("QR matrix & SVG encoder (ISO/IEC 18004)", () => {
 
 describe("resolveQrServerUrl", () => {
   it("resolves relative /api/control paths against browser origin", () => {
-    expect(resolveQrServerUrl("/api/control", "https://v3.agents-anywhere.com/")).toBe(
-      "https://v3.agents-anywhere.com/api/control"
+    expect(resolveQrServerUrl("/api/control", "https://aa.example.test/")).toBe(
+      "https://aa.example.test/api/control"
     )
   })
 

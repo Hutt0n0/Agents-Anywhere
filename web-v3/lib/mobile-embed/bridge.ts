@@ -20,6 +20,7 @@ import {
 
 import { PairingError } from "@/lib/mesh/pairing"
 import type { PairingErrorCode } from "@/lib/types/v3"
+import { randomUuid } from "@/lib/crypto/webcrypto"
 
 import {
   ALLOWED_HTTP_METHODS,
@@ -29,6 +30,7 @@ import {
   isAllowedBridgeService,
   MOBILE_EMBED_BUNDLE_VERSION,
   parseNativeMessage,
+  SIDE_EFFECTING_CHROME_ACTION_IDS,
   validateBridgeRelativePath,
   type BridgeAnchorRect,
   type DeviceSettingsSection,
@@ -153,6 +155,111 @@ export function isNativeMobileBridgeActive(): boolean {
   return kind === "ios" || kind === "android-webmsg" || kind === "android-jsi"
 }
 
+// ── Inbound channel authentication ───────────────────────────────────────────────────────────────────────────
+//
+// Messages reach this bridge over two very different channels:
+//
+//  1. native — `window.aa.receive()`, installed by the iOS `WKScriptMessageHandler` / Android
+//     `WebMessageListener` / JSBridge. Only the host application can call it: a sandboxed child iframe (the HTML
+//     file preview in the workbench, `allow-scripts` without `allow-same-origin`) is an opaque origin and cannot
+//     reach its parent's globals. Treated as authenticated.
+//  2. browser harness — `window.addEventListener("message")`, i.e. `parent.postMessage(...)`. Anything on the page
+//     can post here, so it is disabled unless a build flag or `?harness=1` asks for it, requires
+//     `event.source === window.parent`, requires an allow-listed `event.origin`, and requires a one-shot nonce for
+//     side-effecting chrome actions.
+
+/** Where an inbound message came from. */
+export type BridgeInboundChannel = "native" | "harness"
+
+function parseOriginOnly(value: unknown): string | null {
+  if (typeof value !== "string" || !value || value === "null") return null
+  try {
+    const parsed = new URL(value)
+    return parsed.origin && parsed.origin !== "null" ? parsed.origin : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The browser harness channel must be opted into. `?harness=1` covers local debugging of the embed page in an
+ * iframe; `NEXT_PUBLIC_AA_MOBILE_HARNESS=1` covers a dedicated harness build. Neither is on in a shipped mobile
+ * WebView, where the host talks over `window.aa.receive`.
+ */
+export function isBrowserHarnessChannelEnabled(win?: Window | null): boolean {
+  if (process.env.NEXT_PUBLIC_AA_MOBILE_HARNESS === "1") return true
+  const target = (win ?? (typeof window !== "undefined" ? window : null)) as
+    | (Window & { location?: { search?: string } })
+    | null
+  if (!target) return false
+  try {
+    const search = target.location?.search
+    if (typeof search !== "string" || !search) return false
+    return new URLSearchParams(search).get("harness") === "1"
+  } catch {
+    return false
+  }
+}
+
+/** Origins the browser harness channel accepts, from `?harness_origin=`, the bridge options and this page itself. */
+export function harnessAllowedOrigins(
+  win?: (Window & { location?: { search?: string; origin?: string } }) | null,
+  extra: readonly string[] = []
+): Set<string> {
+  const origins = new Set<string>()
+  const add = (value: unknown) => {
+    const origin = parseOriginOnly(value)
+    if (origin) origins.add(origin)
+  }
+  for (const value of extra) add(value)
+  add(win?.location?.origin)
+  try {
+    const search = win?.location?.search
+    if (typeof search === "string" && search) {
+      add(new URLSearchParams(search).get("harness_origin"))
+    }
+  } catch {
+    // A location we cannot read simply contributes no origin.
+  }
+  return origins
+}
+
+/**
+ * The origin web → native messages are addressed to on the browser harness channel (`"*"` would hand every RPC
+ * payload and session frame to whatever page embedded this one).
+ */
+export function resolveHarnessTargetOrigin(
+  win?: (Window & { location?: { search?: string; origin?: string } }) | null,
+  explicit?: string | null
+): string | null {
+  const direct = parseOriginOnly(explicit)
+  if (direct) return direct
+  try {
+    const search = win?.location?.search
+    if (typeof search === "string" && search) {
+      const fromQuery = parseOriginOnly(new URLSearchParams(search).get("harness_origin"))
+      if (fromQuery) return fromQuery
+    }
+  } catch {
+    // Ignore an unreadable location.
+  }
+  // An iframe's `document.referrer` is the embedding page, which gives its origin without any configuration.
+  try {
+    if (typeof document !== "undefined") {
+      const fromReferrer = parseOriginOnly(document.referrer)
+      if (fromReferrer) return fromReferrer
+    }
+  } catch {
+    // No document (Node tests, static bundle booting).
+  }
+  return null
+}
+
+/** Fresh one-shot token for `chrome.actions` → `chrome.action_trigger` (insecure-context safe via `randomUuid`). */
+function createActionNonce(): string {
+  return `n_${randomUuid()}`
+}
+
 /** Reconstruct a typed MeshCallError or PairingError from a bridge error code & message. */
 export function createBridgeRpcError(errorCode?: string, errorMessage?: string): Error {
   const code = errorCode || "internal"
@@ -208,6 +315,17 @@ export interface MobileBridgeOptions {
   send?: (message: WebToNativeMessage) => void
   /** Override detected transport kind (for tests). */
   transport?: BridgeTransportKind
+  /** Explicitly enable/disable the browser harness channel (default: build flag or `?harness=1`). */
+  harness?: boolean
+  /** Extra origins the browser harness channel accepts (`?harness_origin=` works too). */
+  harnessOrigins?: readonly string[]
+  /** Origin web → native messages are posted to on the browser harness channel. */
+  parentOrigin?: string | null
+  /**
+   * Require a one-shot nonce for side-effecting chrome actions on the *native* channel as well. Off by default
+   * because the shipped iOS/Android hosts do not send one yet; the harness channel always requires it.
+   */
+  requireActionNonce?: boolean
 }
 
 export class MobileBridge {
@@ -233,6 +351,15 @@ export class MobileBridge {
   private windowMessageHandler: ((ev: MessageEvent) => void) | null = null
   private interactionCaptureHandler: ((ev: Event) => void) | null = null
   private androidWebMsgHandler: ((ev: { data: unknown }) => void) | null = null
+  private readonly harnessEnabled: boolean
+
+  /** Action ids this bridge declared through `chrome.actions` — the allowlist `chrome.action_trigger` is checked against. */
+  private readonly declaredActionIds = new Set<string>()
+  /** One-shot token attached to the latest `chrome.actions` declaration. */
+  private actionNonce: string | null = null
+  private readonly requireActionNonce: boolean
+  private readonly harnessOrigins: ReadonlySet<string>
+  private readonly parentTargetOrigin: string | null
 
   constructor(options: MobileBridgeOptions = {}) {
     this.win =
@@ -241,6 +368,20 @@ export class MobileBridge {
         : (options.window as MobileEmbedWindow | null)
     this.customSend = options.send
     this.overrideTransport = options.transport
+    this.harnessEnabled =
+      options.harness !== undefined
+        ? options.harness
+        : isBrowserHarnessChannelEnabled(this.win as Window | null)
+    this.requireActionNonce =
+      options.requireActionNonce === true || process.env.NEXT_PUBLIC_AA_REQUIRE_ACTION_NONCE === "1"
+    this.harnessOrigins = harnessAllowedOrigins(
+      this.win as (Window & { location?: { search?: string; origin?: string } }) | null,
+      options.harnessOrigins ?? []
+    )
+    this.parentTargetOrigin = resolveHarnessTargetOrigin(
+      this.win as (Window & { location?: { search?: string; origin?: string } }) | null,
+      options.parentOrigin
+    )
 
     if (this.win) {
       this.bindWindow(this.win)
@@ -275,14 +416,20 @@ export class MobileBridge {
       }
     }
 
-    // Listen to browser debug harness `window.postMessage`.
-    const onWinMsg = (ev: MessageEvent) => {
-      if (ev.data && typeof ev.data === "object" && (ev.data as { v?: unknown }).v === BRIDGE_PROTOCOL_VERSION) {
-        this.receive(ev.data)
+    // Browser debug harness `window.postMessage` — opt-in only, and only from the embedding page itself. A sandboxed
+    // HTML preview inside this document can post to us (`allow-scripts`), but it is a child window, not `parent`,
+    // so it can never be mistaken for the native host.
+    if (this.harnessEnabled) {
+      const onWinMsg = (ev: MessageEvent) => {
+        if (!ev || typeof ev !== "object") return
+        if (!this.isHarnessEventTrusted(ev, win)) return
+        const data = ev.data
+        if (!data || typeof data !== "object") return
+        this.receive(data, "harness")
       }
+      this.windowMessageHandler = onWinMsg
+      win.addEventListener("message", onWinMsg)
     }
-    this.windowMessageHandler = onWinMsg
-    win.addEventListener("message", onWinMsg)
 
     // Passively record the viewport bounding rect of the most recently interacted button/control so
     // `ui.menu` and `ui.confirm` popovers anchor directly on the tapped control instead of screen center.
@@ -376,18 +523,65 @@ export class MobileBridge {
 
   // ── Inbound & Outbound Dispatch ──────────────────────────────────────────────────────────────────────────────
 
-  receive(raw: unknown): void {
+  /**
+   * `event.source` must be exactly this window's parent (a message from a sandboxed child preview, or from any
+   * other frame, is not the host) and `event.origin` must be allow-listed. `window.parent === window` at the top
+   * level, so a top-level embed page accepts only its own echoes — nothing else can reach it.
+   */
+  private isHarnessEventTrusted(ev: MessageEvent, win: MobileEmbedWindow): boolean {
+    let parent: Window | null = null
+    try {
+      parent = win.parent ?? null
+    } catch {
+      parent = null
+    }
+    // No parent, or the event names no source: nothing to authenticate against, so refuse.
+    if (!parent) return false
+    const source = ev.source as Window | null | undefined
+    if (!source) return false
+    if (source !== parent) return false
+    const origin = typeof ev.origin === "string" ? ev.origin : ""
+    if (!origin || origin === "null") return false
+    return this.harnessOrigins.has(origin)
+  }
+
+  /**
+   * Drop a `chrome.action_trigger` the page never asked for, and require the one-shot nonce for actions that write
+   * configuration. Returns `true` when the message may be dispatched to subscribers.
+   */
+  private acceptChromeActionTrigger(
+    msg: Extract<NonBatchNativeMessage, { type: "chrome.action_trigger" }>,
+    channel: BridgeInboundChannel
+  ): boolean {
+    // Allowlist = the ids this bridge declared in a `chrome.actions` message, i.e. buttons the user can actually see.
+    if (!this.declaredActionIds.has(msg.action_id)) return false
+    if (!SIDE_EFFECTING_CHROME_ACTION_IDS.has(msg.action_id)) return true
+    const matchesIssuedNonce =
+      typeof msg.nonce === "string" && typeof this.actionNonce === "string" && msg.nonce === this.actionNonce
+    if (channel === "harness" || this.requireActionNonce) {
+      if (!matchesIssuedNonce) return false
+      // One-shot: a replay of the same tap (or a second forged trigger) is refused.
+      this.actionNonce = null
+      return true
+    }
+    // Native host (trusted binding): a nonce is optional, but a nonce that is present must be the issued one.
+    return msg.nonce === undefined || matchesIssuedNonce
+  }
+
+  receive(raw: unknown, channel: BridgeInboundChannel = "native"): void {
     if (this.disposed) return
     const msg = parseNativeMessage(raw)
     if (!msg) return
     if (msg.type === "batch") {
       if (Array.isArray(msg.messages)) {
         for (const inner of msg.messages) {
-          this.receive(inner)
+          this.receive(inner, channel)
         }
       }
       return
     }
+
+    if (msg.type === "chrome.action_trigger" && !this.acceptChromeActionTrigger(msg, channel)) return
 
     if (msg.type === "chrome.route") {
       // Native resets or re-evaluates its scroll-to-bottom button across route transitions;
@@ -485,7 +679,11 @@ export class MobileBridge {
       } else if (kind === "android-jsi") {
         win.AndroidAA!.postMessage(JSON.stringify(envelope))
       } else if (kind === "iframe") {
-        win.parent.postMessage(envelope, "*")
+        // Never `"*"`: the envelope carries RPC results, session snapshots and HTTP bodies, and `"*"` would deliver
+        // them to whatever page embedded this one. Post only to the origin the harness was configured with (or
+        // derived from `document.referrer`), and drop the message when that origin is unknown.
+        const targetOrigin = this.parentTargetOrigin
+        if (targetOrigin) win.parent.postMessage(envelope, targetOrigin)
       }
     } catch {
       // Never crash UI if host channel is temporarily detached during teardown.
@@ -538,11 +736,18 @@ export class MobileBridge {
   }
 
   setChromeActions(opts: { title?: string; subtitle?: string; actions: NativeBarAction[] }): void {
+    // Remember every action id this route offers: `chrome.action_trigger` accepts nothing else. Minting a fresh
+    // one-shot nonce per declaration lets the host prove a side-effecting tap answers a button that was really shown.
+    for (const action of opts.actions) {
+      if (action && typeof action.id === "string" && action.id) this.declaredActionIds.add(action.id)
+    }
+    this.actionNonce = createActionNonce()
     this.post({
       type: "chrome.actions",
       ...(opts.title !== undefined ? { title: opts.title } : {}),
       ...(opts.subtitle !== undefined ? { subtitle: opts.subtitle } : {}),
       actions: opts.actions,
+      action_nonce: this.actionNonce,
     })
   }
 

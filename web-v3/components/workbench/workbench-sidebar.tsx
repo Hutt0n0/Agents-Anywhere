@@ -1803,15 +1803,19 @@ export function WorkbenchSidebar({ resize }: { resize: SidebarResize }) {
                       <p>{t("newConv.noDevices")}</p>
                       <p>
                         {t("newConv.connectPrefix")}
-                        <a
-                          href={DESKTOP_DOWNLOAD_URL}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-sidebar-foreground/85 underline decoration-border-strong underline-offset-2 transition-colors hover:text-sidebar-foreground hover:decoration-sidebar-foreground"
-                        >
-                          {t("newConv.downloadDesktop")}
-                        </a>
-                        {t("newConv.connectOr")}
+                        {DESKTOP_DOWNLOAD_URL && (
+                          <>
+                            <a
+                              href={DESKTOP_DOWNLOAD_URL}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-sidebar-foreground/85 underline decoration-border-strong underline-offset-2 transition-colors hover:text-sidebar-foreground hover:decoration-sidebar-foreground"
+                            >
+                              {t("newConv.downloadDesktop")}
+                            </a>
+                            {t("newConv.connectOr")}
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={() => openRegisterDevice("cli")}

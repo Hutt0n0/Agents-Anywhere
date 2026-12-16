@@ -9,6 +9,7 @@
 
 import { createPreviewAuthCode, type PreviewAuthCodeResponse } from "@/lib/api/control-http"
 import type { PreviewInfo } from "@/lib/mesh/device-tunnel"
+import { isSafePreviewUrl } from "@/lib/platform/safe-url"
 
 export interface ResolvePreviewOpenUrlOptions {
   preview: Pick<PreviewInfo, "preview_id" | "url" | "visibility">
@@ -30,10 +31,19 @@ export async function resolvePreviewOpenUrl({
   nextPath = "/",
   issueAuthCode = createPreviewAuthCode,
 }: ResolvePreviewOpenUrlOptions): Promise<string> {
-  if (preview.visibility !== "private" || !serverUrl || !getFreshAccessToken) {
-    return preview.url
+  const resolved =
+    preview.visibility !== "private" || !serverUrl || !getFreshAccessToken
+      ? preview.url
+      : await (async () => {
+          const token = await getFreshAccessToken()
+          const auth = await issueAuthCode(serverUrl, token, preview.preview_id, nextPath)
+          return auth.redirect_url || preview.url
+        })()
+  // `preview.url` and the gateway's `redirect_url` both come from a paired device, i.e. from outside this app:
+  // only a web page may be opened, never a `javascript:`/`file:`/custom-scheme string (the Desktop shell would hand
+  // that to the OS URL handler and the browser would navigate to it).
+  if (!isSafePreviewUrl(resolved)) {
+    throw new Error("Refusing to open an unsafe preview URL")
   }
-  const token = await getFreshAccessToken()
-  const auth = await issueAuthCode(serverUrl, token, preview.preview_id, nextPath)
-  return auth.redirect_url || preview.url
+  return resolved
 }

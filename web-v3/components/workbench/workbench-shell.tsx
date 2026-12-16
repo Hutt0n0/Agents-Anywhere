@@ -58,6 +58,7 @@ import { useAssistant } from "@/lib/state/assistant-context"
 import { useWorkbench } from "@/lib/state/workbench-context"
 import type { DeviceRecord } from "@/lib/types/v3"
 import { resolveEffectiveHeaderBlur } from "@/lib/ui/header-blur"
+import { assertSameOriginPath } from "@/lib/url/same-origin-path"
 import { cn } from "@/lib/utils"
 import { getDesktopSingleDevice } from "@/lib/workbench/desktop-single-device"
 import { useLocalPrefs } from "@/lib/workbench/local-prefs"
@@ -602,10 +603,12 @@ export function WorkbenchShell({ children }: { children: ReactNode }) {
             if (!open) setSignInNextPath(null)
           }}
           addAccount={signInAddAccount}
-          returnTo={signInNextPath ?? (pathname || "/")}
+          returnTo={assertSameOriginPath(signInNextPath ?? (pathname || "/"))}
           onSignedIn={() => {
             if (signInNextPath) {
-              const dest = signInNextPath
+              // Defence in depth: `?sign-in=1&next=` is already filtered by `safeNextPath` when the query is read;
+              // re-check it here so the router can never be asked for an off-origin target.
+              const dest = assertSameOriginPath(signInNextPath)
               setSignInNextPath(null)
               router.push(dest)
             }

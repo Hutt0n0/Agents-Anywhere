@@ -17,8 +17,8 @@ describe("side-browser URL normalization & loopback extraction", () => {
     expect(normalizeSideBrowserUrl(":5173/app")).toBe("http://127.0.0.1:5173/app")
     expect(normalizeSideBrowserUrl("localhost:8080/api")).toBe("http://localhost:8080/api")
     expect(normalizeSideBrowserUrl("example.com/docs")).toBe("https://example.com/docs")
-    expect(normalizeSideBrowserUrl("https://p-abc.preview.v3.agents-anywhere.com")).toBe(
-      "https://p-abc.preview.v3.agents-anywhere.com/"
+    expect(normalizeSideBrowserUrl("https://p-abc.preview.aa.example.test")).toBe(
+      "https://p-abc.preview.aa.example.test/"
     )
     expect(normalizeSideBrowserUrl("about:blank")).toBe("about:blank")
   })
@@ -40,8 +40,8 @@ describe("side-browser URL normalization & loopback extraction", () => {
       port: 5173,
     })
     expect(extractLoopbackPort("https://example.com")).toBeNull()
-    expect(displayBrowserHost("https://p-abc.preview.v3.agents-anywhere.com/foo")).toBe(
-      "p-abc.preview.v3.agents-anywhere.com"
+    expect(displayBrowserHost("https://p-abc.preview.aa.example.test/foo")).toBe(
+      "p-abc.preview.aa.example.test"
     )
   })
 })
@@ -64,14 +64,14 @@ describe("resolvePreviewOpenUrl", () => {
     const url = await resolvePreviewOpenUrl({
       preview: {
         preview_id: "pv_pub",
-        url: "https://p-pub.preview.v3.agents-anywhere.com",
+        url: "https://p-pub.preview.aa.example.test",
         visibility: "public",
       },
-      serverUrl: "https://v3.agents-anywhere.com/api/control",
+      serverUrl: "https://aa.example.test/api/control",
       getFreshAccessToken: async () => "tok",
       issueAuthCode,
     })
-    expect(url).toBe("https://p-pub.preview.v3.agents-anywhere.com")
+    expect(url).toBe("https://p-pub.preview.aa.example.test")
     expect(issueAuthCode).not.toHaveBeenCalled()
   })
 
@@ -79,27 +79,27 @@ describe("resolvePreviewOpenUrl", () => {
     const issueAuthCode = vi.fn(async () => ({
       code: "abc12345678",
       redirect_url:
-        "https://p-priv.preview.v3.agents-anywhere.com/__aa/auth?code=abc12345678&next=%2F",
+        "https://p-priv.preview.aa.example.test/__aa/auth?code=abc12345678&next=%2F",
       expires_in: 60,
     }))
     const url = await resolvePreviewOpenUrl({
       preview: {
         preview_id: "pv_priv",
-        url: "https://p-priv.preview.v3.agents-anywhere.com",
+        url: "https://p-priv.preview.aa.example.test",
         visibility: "private",
       },
-      serverUrl: "https://v3.agents-anywhere.com/api/control",
+      serverUrl: "https://aa.example.test/api/control",
       getFreshAccessToken: async () => "fresh_tok",
       issueAuthCode,
     })
     expect(issueAuthCode).toHaveBeenCalledWith(
-      "https://v3.agents-anywhere.com/api/control",
+      "https://aa.example.test/api/control",
       "fresh_tok",
       "pv_priv",
       "/"
     )
     expect(url).toBe(
-      "https://p-priv.preview.v3.agents-anywhere.com/__aa/auth?code=abc12345678&next=%2F"
+      "https://p-priv.preview.aa.example.test/__aa/auth?code=abc12345678&next=%2F"
     )
   })
 })

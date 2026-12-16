@@ -157,6 +157,7 @@ export const zhCN: Messages = {
   "admin.users.deleteTitle": "删除账号？",
   "admin.users.deleteDesc": "将永久删除 {name} 及其所有设备凭据、预览和元数据，无法撤销。",
   "admin.users.empty": "没有符合条件的用户。",
+  "admin.users.registrationClosedHint": "此部署已关闭注册，因此新增成员与调整角色的入口已隐藏；现有成员仍可在此查看。",
   "admin.devices.title": "设备管理",
   "admin.devices.desc": "查看全站已注册的工作设备、在线状态与安全模式，必要时可强制解绑。",
   "admin.devices.search": "搜索设备名、ID、邮箱或版本…",

@@ -26,6 +26,10 @@ import {
   TokensAuthError,
 } from "@/lib/assistant/tokens"
 
+// Self-hosted fixture origins: the app ships no built-in Tokens Anywhere sites.
+const TOKENS_TEST_SITE = "https://tokens.aa.example.test"
+const TOKENS_TEST_SITE_ALT = "https://tokens-alt.aa.example.test"
+
 describe("Orches timeline adapter & turn sanitization", () => {
   it("maps user, thinking, tool calls with results, and text into standard TimelineState", () => {
     const messages = [
@@ -325,12 +329,15 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
     await expect(fetchTokensModels("https://tokens.example.com", "sk-bad")).rejects.toBeInstanceOf(TokensAuthError)
   })
 
-  it("normalizes Tokens origins and detects .cn / .com / custom regions", () => {
-    expect(normalizeTokensOrigin("tokens-anywhere.cn/")).toBe(TOKENS_SITES.cn)
-    expect(normalizeTokensOrigin("https://tokens-anywhere.com/console/")).toBe(TOKENS_SITES.com)
-    expect(detectTokensRegion(TOKENS_SITES.cn)).toBe("cn")
-    expect(detectTokensRegion(`${TOKENS_SITES.com}/`)).toBe("com")
+  it("normalizes Tokens origins and treats every origin as a custom site", () => {
+    expect(normalizeTokensOrigin("tokens.aa.example.test/")).toBe(TOKENS_TEST_SITE)
+    expect(normalizeTokensOrigin("https://tokens-alt.aa.example.test/console/")).toBe(TOKENS_TEST_SITE_ALT)
+    // No official site is baked in, so there is nothing to classify as a built-in region.
+    expect(TOKENS_SITES).toEqual({ cn: "", com: "" })
+    expect(detectTokensRegion(TOKENS_TEST_SITE)).toBe("custom")
+    expect(detectTokensRegion(`${TOKENS_TEST_SITE_ALT}/`)).toBe("custom")
     expect(detectTokensRegion("https://tokens.internal.test")).toBe("custom")
+    expect(detectTokensRegion("")).toBe("custom")
   })
 
   it("runs RFC 8628 device flow start, pending, slow_down, approved, denied, expired & managed key", async () => {
@@ -345,8 +352,8 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
           JSON.stringify({
             device_code: "dev_code_123",
             user_code: "ABCD-EFGH",
-            verification_uri: "https://tokens-anywhere.cn/oauth/device/",
-            verification_uri_complete: "https://tokens-anywhere.cn/oauth/device/?user_code=ABCD-EFGH",
+            verification_uri: "https://tokens.aa.example.test/oauth/device/",
+            verification_uri_complete: "https://tokens.aa.example.test/oauth/device/?user_code=ABCD-EFGH",
             expires_in: 600,
             interval: 3,
           }),
@@ -354,7 +361,7 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
         )
       }
       if (url.endsWith("/api/v1/oauth/token")) {
-        const pollIdx = calls.filter((c) => c.startsWith("https://tokens-anywhere.cn/api/v1/oauth/token")).length
+        const pollIdx = calls.filter((c) => c.startsWith("https://tokens.aa.example.test/api/v1/oauth/token")).length
         if (pollIdx === 1) {
           return new Response(JSON.stringify({ error: "authorization_pending" }), { status: 400 })
         }
@@ -378,10 +385,10 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
       return new Response("not found", { status: 404 })
     }) as unknown as typeof fetch
 
-    const session = await startTokensDeviceFlow({ tokensUrl: TOKENS_SITES.cn })
+    const session = await startTokensDeviceFlow({ tokensUrl: TOKENS_TEST_SITE })
     expect(session.clientId).toBe(DEFAULT_DEVICE_CLIENT_ID)
     expect(session.userCode).toBe("ABCD-EFGH")
-    expect(session.verificationUriComplete).toBe("https://tokens-anywhere.cn/oauth/device/?user_code=ABCD-EFGH")
+    expect(session.verificationUriComplete).toBe("https://tokens.aa.example.test/oauth/device/?user_code=ABCD-EFGH")
 
     const p1 = await pollTokensDeviceOnce(session)
     expect(p1).toEqual({ status: "pending", intervalSec: 3 })
@@ -392,7 +399,7 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
     const p3 = await pollTokensDeviceOnce(session)
     expect(p3).toEqual({ status: "approved", accessToken: "ta_at_ok", refreshToken: "ta_rt_ok", expiresIn: 3600 })
 
-    const secret = await fetchManagedTokensKey(TOKENS_SITES.cn, DEFAULT_DEVICE_CLIENT_ID, "ta_at_ok")
+    const secret = await fetchManagedTokensKey(TOKENS_TEST_SITE, DEFAULT_DEVICE_CLIENT_ID, "ta_at_ok")
     expect(secret).toBe("sk-managed-123")
 
     const p4 = await pollTokensDeviceOnce(session)
@@ -415,8 +422,8 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
     }) as unknown as typeof fetch
 
     const [a, b] = await Promise.all([
-      refreshLocalTokensGrant(TOKENS_SITES.com, DEFAULT_DEVICE_CLIENT_ID, "ta_rt_1"),
-      refreshLocalTokensGrant(TOKENS_SITES.com, DEFAULT_DEVICE_CLIENT_ID, "ta_rt_1"),
+      refreshLocalTokensGrant(TOKENS_TEST_SITE_ALT, DEFAULT_DEVICE_CLIENT_ID, "ta_rt_1"),
+      refreshLocalTokensGrant(TOKENS_TEST_SITE_ALT, DEFAULT_DEVICE_CLIENT_ID, "ta_rt_1"),
     ])
     expect(count).toBe(1)
     expect(a).toEqual({ accessToken: "ta_at_new", refreshToken: "ta_rt_new" })
@@ -426,60 +433,60 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
       async () => new Response(JSON.stringify({ error: "invalid_grant" }), { status: 400 })
     ) as unknown as typeof fetch
     await expect(
-      refreshLocalTokensGrant(TOKENS_SITES.com, DEFAULT_DEVICE_CLIENT_ID, "ta_rt_dead")
+      refreshLocalTokensGrant(TOKENS_TEST_SITE_ALT, DEFAULT_DEVICE_CLIENT_ID, "ta_rt_dead")
     ).rejects.toBeInstanceOf(TokensAuthError)
   })
 
-  it("picks smart default models on both .com (Claude) and .cn (DeepSeek)", () => {
-    const cnPicked = pickDefaultTokensModel([
-      { id: "MiniMax-M3", ownedBy: "minimax", format: "openai-completions", baseUrl: "https://tokens-anywhere.cn/v1", name: "MiniMax M3" },
-      { id: "deepseek-flash", ownedBy: "deepseek", format: "anthropic-messages", baseUrl: "https://tokens-anywhere.cn", name: "DeepSeek Flash" },
+  it("picks a smart default model (Claude preferred, otherwise DeepSeek)", () => {
+    const deepseekPicked = pickDefaultTokensModel([
+      { id: "MiniMax-M3", ownedBy: "minimax", format: "openai-completions", baseUrl: "https://tokens.aa.example.test/v1", name: "MiniMax M3" },
+      { id: "deepseek-flash", ownedBy: "deepseek", format: "anthropic-messages", baseUrl: "https://tokens.aa.example.test", name: "DeepSeek Flash" },
     ])
-    expect(cnPicked?.id).toBe("deepseek-flash")
+    expect(deepseekPicked?.id).toBe("deepseek-flash")
 
-    const comPicked = pickDefaultTokensModel([
-      { id: "deepseek-flash", ownedBy: "deepseek", format: "anthropic-messages", baseUrl: "https://tokens-anywhere.com", name: "DeepSeek Flash" },
-      { id: "claude-fable-5-2", ownedBy: "anthropic", format: "anthropic-messages", baseUrl: "https://tokens-anywhere.com", name: "Claude Fable 5.2" },
+    const claudePicked = pickDefaultTokensModel([
+      { id: "deepseek-flash", ownedBy: "deepseek", format: "anthropic-messages", baseUrl: "https://tokens-alt.aa.example.test", name: "DeepSeek Flash" },
+      { id: "claude-fable-5-2", ownedBy: "anthropic", format: "anthropic-messages", baseUrl: "https://tokens-alt.aa.example.test", name: "Claude Fable 5.2" },
     ])
-    expect(comPicked?.id).toBe("claude-fable-5-2")
+    expect(claudePicked?.id).toBe("claude-fable-5-2")
   })
 
   it("resolves deduplicated server-advertised Tokens sites and sends selected tokens_url on callback", async () => {
     expect(
       resolveAvailableTokensSites({
-        tokens_url: "https://tokens-anywhere.com/",
+        tokens_url: "https://tokens-alt.aa.example.test/",
         available_sites: [
-          "https://tokens-anywhere.com/",
-          "https://tokens-anywhere.cn",
-          "https://tokens-anywhere.com",
+          "https://tokens-alt.aa.example.test/",
+          "https://tokens.aa.example.test",
+          "https://tokens-alt.aa.example.test",
         ],
       })
-    ).toEqual(["https://tokens-anywhere.com", "https://tokens-anywhere.cn"])
+    ).toEqual(["https://tokens-alt.aa.example.test", "https://tokens.aa.example.test"])
 
-    expect(resolveAvailableTokensSites({ tokens_url: "https://tokens-anywhere.cn/" })).toEqual([
-      "https://tokens-anywhere.cn",
+    expect(resolveAvailableTokensSites({ tokens_url: "https://tokens.aa.example.test/" })).toEqual([
+      "https://tokens.aa.example.test",
     ])
     expect(resolveAvailableTokensSites(null)).toEqual([])
 
     const { localStorage } = installWindow()
     const authUrl = await startTokensConnect({
-      tokensUrl: TOKENS_SITES.cn,
+      tokensUrl: TOKENS_TEST_SITE,
       clientId: "aa-web",
       returnTo: "/orches",
     })
-    expect(authUrl).toContain("https://tokens-anywhere.cn/oauth/authorize/?")
+    expect(authUrl).toContain("https://tokens.aa.example.test/oauth/authorize/?")
     const pending = JSON.parse(localStorage.getItem("aa.v3.tokens.pending") ?? "{}")
 
     let savedBody: Record<string, unknown> | null = null
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString()
-      if (url === "https://tokens-anywhere.cn/api/v1/oauth/token") {
+      if (url === "https://tokens.aa.example.test/api/v1/oauth/token") {
         return new Response(
           JSON.stringify({ access_token: "ta_at_cn", refresh_token: "ta_rt_cn", expires_in: 3600 }),
           { status: 200 }
         )
       }
-      if (url === "https://tokens-anywhere.cn/api/v1/keys/managed") {
+      if (url === "https://tokens.aa.example.test/api/v1/keys/managed") {
         return new Response(JSON.stringify({ secret: "sk-cn-1234567890" }), { status: 201 })
       }
       if (url === "https://aa.example.com/assistant/tokens") {
@@ -493,9 +500,9 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
             refreshed_at: "2026-12-07T00:00:00Z",
             kept: false,
             hint: null,
-            tokens_url: TOKENS_SITES.cn,
+            tokens_url: TOKENS_TEST_SITE,
             client_id: "aa-web",
-            available_sites: [TOKENS_SITES.com, TOKENS_SITES.cn],
+            available_sites: [TOKENS_TEST_SITE_ALT, TOKENS_TEST_SITE],
           }),
           { status: 200 }
         )
@@ -506,20 +513,20 @@ describe("Tokens Anywhere hardened PKCE & auth error flow", () => {
     const res = await completeTokensCallback({
       code: "code-cn-1",
       state: pending.state,
-      iss: TOKENS_SITES.cn,
+      iss: TOKENS_TEST_SITE,
       serverUrl: "https://aa.example.com",
       userAccessToken: "aa-user-tok",
     })
     expect(res).toEqual({
       key: "sk-cn-1234567890",
-      tokensUrl: TOKENS_SITES.cn,
+      tokensUrl: TOKENS_TEST_SITE,
       kept: false,
       returnTo: "/orches",
     })
     expect(savedBody).toEqual({
       key: "sk-cn-1234567890",
       refresh: "ta_rt_cn",
-      tokens_url: TOKENS_SITES.cn,
+      tokens_url: TOKENS_TEST_SITE,
     })
   })
 })

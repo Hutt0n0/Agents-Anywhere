@@ -29,6 +29,7 @@ import { cn } from '@/lib/utils'
 import { useI18n } from '@/components/i18n-provider'
 import { CodexDirectiveBlock, CodexFileCitationInline, CodexFollowupChip } from './codex-directives'
 import { useThreadEnv } from './env'
+import { SafeMarkdownImage } from './markdown-image'
 
 /**
  * Math (KaTeX) and Mermaid are loaded the first time a reply has a formula or a diagram, not at start-up (they are
@@ -313,7 +314,11 @@ function MarkdownLink({ href, children, node: _node, ...rest }: React.ComponentP
   )
 }
 
-const components = { code: MarkdownCode, a: MarkdownLink }
+// `img` is overridden by default: reply text is model output, and a remote image would otherwise load (and report
+// that the message was read) the moment it renders. `SafeMarkdownImage` keeps same-origin/`data:`/`blob:` images
+// inline, asks before loading an ordinary remote one, and refuses loopback/link-local targets outright. Callers that
+// render content they already trust (the HTML/file preview) pass their own `imageComponent`.
+const components = { code: MarkdownCode, a: MarkdownLink, img: SafeMarkdownImage }
 // Streamdown's own (GFM, code fence meta), then file and drive references. Files run first: they turn a bare path
 // into `/file?…`, and must not see the `/drive?…` links they would otherwise take for paths.
 const remarkPlugins = [...Object.values(defaultRemarkPlugins), remarkFileRefs, remarkDriveRefs]

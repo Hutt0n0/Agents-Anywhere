@@ -12,6 +12,45 @@ const desktopExport = process.env.AA_DESKTOP_EXPORT === "1"
 // its referenced `_next/static/` assets into `out-mobile/`.
 const mobileEmbed = process.env.AA_MOBILE_EMBED === "1"
 
+/**
+ * Conservative Content-Security-Policy for the server-rendered deployment (`yarn start` / self-hosted `web-v3`).
+ *
+ * Directives that close a whole class of attack and cannot break this app are strict:
+ * `object-src 'none'` (no plugin/PDF object), `base-uri 'none'` (a injected `<base>` cannot re-point relative
+ * URLs), `form-action 'self'` (no form can post credentials to another origin), `frame-ancestors 'none'`
+ * (clickjacking; same rule the separate `X-Frame-Options: DENY` header enforces for older browsers).
+ *
+ * The rest stays deliberately permissive, because this app legitimately loads things from wherever the user's
+ * control plane and devices are: `script-src` keeps `'unsafe-inline'`/`'unsafe-eval'` for Next.js's inline
+ * bootstrap and `'wasm-unsafe-eval'` for the QuickJS `js_run` sandbox, `connect-src`/`img-src`/`frame-src` allow
+ * remote control planes, preview origins and Markdown images. Tightening those needs per-deployment origins
+ * (an `AA_CSP_*` setting), so they are intentionally not narrowed by guesswork here.
+ */
+export const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: http: https:",
+  "font-src 'self' data:",
+  "media-src 'self' data: blob: http: https:",
+  "connect-src 'self' http: https: ws: wss:",
+  "frame-src 'self' http: https: blob:",
+  "worker-src 'self' blob:",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join("; ")
+
+/** Response headers applied to every route of the server-rendered deployment. */
+export const SECURITY_RESPONSE_HEADERS = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Content-Security-Policy", value: CONTENT_SECURITY_POLICY },
+] as const
+
 const nextConfig: NextConfig = mobileEmbed
   ? {
       output: "export",
@@ -60,12 +99,7 @@ const nextConfig: NextConfig = mobileEmbed
           return [
             {
               source: "/:path*",
-              headers: [
-                { key: "X-Content-Type-Options", value: "nosniff" },
-                { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-                { key: "X-Frame-Options", value: "DENY" },
-                { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
-              ],
+              headers: [...SECURITY_RESPONSE_HEADERS],
             },
           ]
         },

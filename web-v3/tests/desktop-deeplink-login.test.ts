@@ -16,7 +16,7 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
   it("round-trips a valid Deep Link URL and strips trailing slashes from serverUrl", () => {
     const token = "aaml_desktop_handoff_token_1234567890"
     const url = buildDesktopLoginDeepLink({
-      serverUrl: "https://v3.agents-anywhere.com/api/control///",
+      serverUrl: "https://aa.example.test/api/control///",
       userId: "usr-42",
       loginToken: token,
       userLabel: "t4wefan · t4wefan@qq.com",
@@ -26,7 +26,7 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
     const parsedUrl = new URL(url)
     const parsed = parseDesktopLoginParams(parsedUrl.searchParams)
     expect(parsed).toEqual({
-      serverUrl: "https://v3.agents-anywhere.com/api/control",
+      serverUrl: "https://aa.example.test/api/control",
       userId: "usr-42",
       loginToken: token,
       userLabel: "t4wefan · t4wefan@qq.com",
@@ -55,7 +55,7 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
     expect(
       parseDesktopLoginParams(
         new URLSearchParams({
-          server: "https://v3.agents-anywhere.com/api/control",
+          server: "https://aa.example.test/api/control",
           user_id: "u1",
           token: "too-short",
         })
@@ -65,7 +65,7 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
     expect(
       parseDesktopLoginParams(
         new URLSearchParams({
-          server: "https://v3.agents-anywhere.com/api/control",
+          server: "https://aa.example.test/api/control",
           token: "aaml_12345678901234567890",
         })
       )
@@ -73,8 +73,8 @@ describe("Web-to-Desktop Deep Link Login helpers", () => {
   })
 
   it("normalizes server URLs consistently for same-account comparison", () => {
-    expect(normalizeServerUrlForCompare("https://V3.Agents-Anywhere.com/api/control/")).toBe(
-      normalizeServerUrlForCompare("https://v3.agents-anywhere.com/api/control")
+    expect(normalizeServerUrlForCompare("https://AA.EXAMPLE.TEST/api/control/")).toBe(
+      normalizeServerUrlForCompare("https://aa.example.test/api/control")
     )
     expect(normalizeServerUrlForCompare(null)).toBe("")
   })

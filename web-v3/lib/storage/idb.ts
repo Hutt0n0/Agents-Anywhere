@@ -9,7 +9,16 @@
 
 import { generateE2EKey } from "meshcall/web"
 
-import { clientTrustTier, forgetSecret, openSecret, sealSecret } from "@/lib/platform/desktop"
+import {
+  clientTrustTier,
+  forgetBrowserSecretEnvelope,
+  forgetSecret,
+  isLegacyPlaintextSecret,
+  isSealedSecret,
+  openSecret,
+  sealSecret,
+} from "@/lib/platform/desktop"
+import { clearDeviceLocalUiData } from "@/lib/storage/account-local-data"
 
 import type {
   AuthMode,
@@ -374,6 +383,20 @@ class VaultBackend {
     })
   }
 
+  /** Every key in `store` (so the vault can purge exactly one account's rows, whose keys are prefixed `accountId::`). */
+  async keys(store: StoreName): Promise<string[]> {
+    if (!this.hasIndexedDb()) {
+      return [...(this.memory.get(store)?.keys() ?? [])]
+    }
+    const db = await this.open()
+    return new Promise<string[]>((resolve, reject) => {
+      const tx = db.transaction(store, "readonly")
+      const req = tx.objectStore(store).getAllKeys()
+      req.onsuccess = () => resolve((req.result as IDBValidKey[]).map(String))
+      req.onerror = () => reject(req.error ?? new Error(`IDB getAllKeys failed: ${store}`))
+    })
+  }
+
   async resetConnection(): Promise<void> {
     if (this.dbPromise) {
       const db = await this.dbPromise.catch(() => null)
@@ -471,12 +494,64 @@ async function openAccountSession(row: StoredAccountSession): Promise<StoredAcco
     openSecret(refreshTokenSecret(row.accountId), row.refreshToken).catch(() => null),
     openSecret(accessTokenSecret(row.accountId), row.accessToken).catch(() => ""),
   ])
-  return {
+  const opened: StoredAccountSession = {
     ...row,
     user: stripPersistedEntitlements(row.user),
     refreshToken,
     accessToken: accessToken ?? "",
   }
+  await reconcileAccountSessionSecrets(row, opened)
+  return opened
+}
+
+/**
+ * Keep one stored session row in step with the at-rest encryption rules (`lib/platform/secret-envelope.ts`):
+ *  - tokens written before browser envelope encryption existed are re-sealed the first time the row is read, so the
+ *    migration is transparent to every caller;
+ *  - ciphertext that can no longer be opened (profile key lost, row corrupted, vault copied from another browser
+ *    profile) is dropped, so callers take the signed-out path instead of failing on every read.
+ * Best effort by design: a migration problem must never break `listAccounts()` or sign-in.
+ */
+async function reconcileAccountSessionSecrets(
+  row: StoredAccountSession,
+  opened: StoredAccountSession
+): Promise<void> {
+  try {
+    const accessToken = await reconcileStoredToken(
+      accessTokenSecret(row.accountId),
+      row.accessToken,
+      opened.accessToken
+    )
+    const refreshToken = await reconcileStoredToken(
+      refreshTokenSecret(row.accountId),
+      row.refreshToken,
+      opened.refreshToken
+    )
+    if (accessToken === row.accessToken && refreshToken === row.refreshToken) return
+    await backend.put("account_sessions", row.accountId, {
+      ...row,
+      user: stripPersistedEntitlements(row.user),
+      accessToken: accessToken ?? "",
+      refreshToken,
+    })
+  } catch {
+    // A failed migration only means the row stays as it is; the next read tries again.
+  }
+}
+
+/** Re-seal one legacy plaintext token, or clear ciphertext that no longer opens. See `reconcileAccountSessionSecrets`. */
+async function reconcileStoredToken(
+  secretName: string,
+  stored: string | null | undefined,
+  opened: string | null
+): Promise<string | null> {
+  if (isSealedSecret(stored)) {
+    // Still opens: keep the ciphertext untouched. Does not open: drop it (a retry loop would never succeed).
+    return opened ? stored : null
+  }
+  // Desktop keychain markers and empty values are not legacy plaintext: leave the row exactly as it is.
+  if (!opened || !isLegacyPlaintextSecret(stored)) return stored ?? null
+  return (await sealSecret(secretName, opened).catch(() => null)) ?? stored ?? null
 }
 
 export const vault = {
@@ -492,7 +567,13 @@ export const vault = {
         // Transient OS keychain denial/lock must NEVER wipe device_trust pairings!
         throw err
       }
-      if (privateKey) return { ...existing, privateKey }
+      if (privateKey) {
+        if (isLegacyPlaintextSecret(existing.privateKey)) {
+          // Transparent migration of a private key written before browser envelope encryption existed.
+          await storeClientIdentity({ ...existing, privateKey }).catch(() => undefined)
+        }
+        return { ...existing, privateKey }
+      }
       // The key is genuinely absent from the OS keychain: devices pinned to the old identity must be paired again.
       return this.regenerateClientIdentity()
     }
@@ -551,7 +632,78 @@ export const vault = {
     await backend.put("meta", "active_account_id", session.accountId)
   },
 
-  async removeAccountSession(accountId: string): Promise<void> {
+  /**
+   * Delete everything this account left in the local vault: offline session caches, local assistant conversations,
+   * Cloud VFS entries, local model providers, pinned device-trust records, controlled-mode/local-token credentials
+   * and the assistant's cached DEK. Rows are keyed `accountId::…`, so only this account's rows are touched.
+   *
+   * Without this a sign-out kept readable copies of conversations and provider credentials on the device.
+   */
+  async purgeAccountVaultData(accountId: string): Promise<void> {
+    const scopedStores: StoreName[] = [
+      "session_cache",
+      "assistant_conversations",
+      "assistant_vfs",
+      "account_providers",
+      "device_trust",
+    ]
+    const prefix = `${accountId}::`
+    const providerIds: string[] = []
+    for (const store of scopedStores) {
+      let keys: string[] = []
+      try {
+        keys = await backend.keys(store)
+      } catch {
+        continue
+      }
+      for (const key of keys) {
+        if (!key.startsWith(prefix)) continue
+        if (store === "account_providers") providerIds.push(key.slice(prefix.length))
+        try {
+          await backend.del(store, key)
+        } catch {
+          // A single unreadable row must not abort the rest of the purge.
+        }
+      }
+    }
+    // Provider API keys are sealed in the OS keychain on Desktop, not in the row: forget them explicitly, or they
+    // outlive the sign-out as orphaned keychain entries.
+    for (const providerId of providerIds) {
+      await forgetAccountProviderSecrets(accountId, providerId)
+    }
+    // Account-scoped `meta` rows: controlled-mode device credential and the local Tokens Anywhere connection.
+    for (const key of [
+      `controlled_device::${accountId}`,
+      `local_tokens::${accountId}`,
+      `local_tokens_overrides::${accountId}`,
+    ]) {
+      try {
+        await backend.del("meta", key)
+      } catch {
+        // Ignore: the key may never have been written.
+      }
+    }
+    await backend.del("assistant_keys", accountId).catch(() => undefined)
+    await Promise.all([
+      forgetSecret(assistantDekSecret(accountId)),
+      forgetSecret(localTokensKeySecret(accountId)),
+      forgetSecret(localTokensRefreshSecret(accountId)),
+    ])
+  },
+
+  /**
+   * Sign one account out of this device.
+   *
+   * The session row and its sealed tokens are removed, and so is everything else that account left behind (see
+   * `purgeAccountVaultData`). Device-local UI data — unsent drafts, the recent-files list, panel layouts — is not
+   * account-scoped, so it is cleared once no account remains signed in on this device, unless `keepLocalData` is
+   * passed explicitly. Passing `keepLocalData: true` keeps the whole local vault (the "keep this device's data"
+   * switch); it is deliberately opt-in rather than the default.
+   */
+  async removeAccountSession(
+    accountId: string,
+    options: { keepLocalData?: boolean } = {}
+  ): Promise<void> {
     await backend.del("account_sessions", accountId)
     await Promise.all([
       forgetSecret(refreshTokenSecret(accountId)),
@@ -560,14 +712,22 @@ export const vault = {
       forgetSecret(controlledDeviceSecret(accountId)),
     ])
     await backend.del("assistant_keys", accountId)
+    await this.purgeAccountVaultData(accountId)
     const active = await this.getActiveAccountId()
+    const rest = await this.listAccounts()
     if (active === accountId) {
-      const rest = await this.listAccounts()
       await this.setActiveAccountId(rest[0]?.accountId ?? null)
+    }
+    if (!options.keepLocalData && rest.length === 0) {
+      clearDeviceLocalUiData()
     }
   },
 
-  async clearAllAccountSessions(): Promise<void> {
+  /**
+   * Sign out of every account on this device: the same per-account purge for each, then the device-local UI data
+   * (`keepLocalData` keeps drafts/recent files/panel layouts on this device).
+   */
+  async clearAllAccountSessions(options: { keepLocalData?: boolean } = {}): Promise<void> {
     const rows = await backend.listAll<StoredAccountSession>("account_sessions")
     await Promise.all(
       rows.flatMap((row) => [
@@ -577,9 +737,13 @@ export const vault = {
         forgetSecret(controlledDeviceSecret(row.accountId)),
       ])
     )
+    for (const row of rows) {
+      await this.purgeAccountVaultData(row.accountId)
+    }
     await backend.clearStore("account_sessions")
     await backend.clearStore("assistant_keys")
     await backend.del("meta", "active_account_id")
+    if (!options.keepLocalData) clearDeviceLocalUiData()
   },
 
   // ── Pinned E2EE device trust records (locally immutable require_e2ee) ──
@@ -981,6 +1145,9 @@ export const vault = {
       forgetSecret(localTokensRefreshSecret("local::offline")),
     ])
     for (const s of STORES) await backend.clearStore(s)
+    // Drop this browser profile's envelope key as well, so a factory reset leaves nothing that could decrypt a
+    // leftover ciphertext (the rows holding them were just cleared).
+    await forgetBrowserSecretEnvelope()
   },
 
   async _resetForTests(): Promise<void> {

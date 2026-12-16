@@ -308,7 +308,6 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "DSH",
       "DSH Next",
       "官方 DSH 桌面版",
-      "dshdesktop.cn",
       "dsh-agent-bridge",
       "npm",
       "构建脚本",
@@ -317,21 +316,18 @@ export const HELP_AGENT_ARTICLES_ZH: Record<AgentArticleId, HelpArticle> = {
       "同步",
     ],
     agentIds: ["dsh"],
-    actions: [
-      { href: "https://dshdesktop.cn", label: "下载最新版 DSH Next", variant: "default" },
-    ],
     sections: [
       {
         id: "install-dsh-next",
         title: "方式一：使用 DSH Next（最简单）",
-        keywords: ["DSH Next", "下载", "插件页面", "开关", "dshdesktop.cn"],
+        keywords: ["DSH Next", "下载", "插件页面", "开关"],
         blocks: [
           {
             type: "steps",
             items: [
               {
                 title: "下载并安装最新版的 DSH Next",
-                body: "前往 [dshdesktop.cn](https://dshdesktop.cn) 下载并安装最新版的 **DSH Next**（支持 macOS、Windows 与 Linux）。",
+                body: "从你所使用的发行渠道获取并安装最新版的 **DSH Next**（支持 macOS、Windows 与 Linux）。",
               },
               {
                 title: "在插件页面开启 Agents Anywhere 插件",

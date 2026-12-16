@@ -41,8 +41,9 @@ import {
 import { Group } from "@/components/workbench/settings-parts"
 import { useDevicesProviderBindings } from "@/components/workbench/use-device-bindings"
 import {
+  isTokensNotConfiguredError,
   launchTokensAuthorize,
-  resolveAvailableTokensSites,
+  resolveTokensConnectAvailability,
   startTokensConnect,
 } from "@/lib/assistant/tokens"
 import {
@@ -128,13 +129,13 @@ export function AccountProvidersSettings({
     enabled: providersHydrated,
   })
 
-  const serverTokensSites = useMemo(
-    () => resolveAvailableTokensSites(tokensStatus),
-    [tokensStatus]
+  const tokensAvailability = useMemo(
+    () => resolveTokensConnectAvailability(tokensStatus, canUseDeviceFlow),
+    [canUseDeviceFlow, tokensStatus]
   )
-  const canConnectTokens = Boolean(
-    canUseDeviceFlow || (serverTokensSites.length > 0 && tokensStatus?.client_id)
-  )
+  const serverTokensSites = tokensAvailability.sites
+  const canConnectTokens = tokensAvailability.canConnect
+  const tokensUnconfigured = Boolean(tokensStatus) && !tokensAvailability.configured
 
   const handleStartTokensConnect = useCallback(async () => {
     if (canUseDeviceFlow) {
@@ -157,7 +158,13 @@ export function AccountProvidersSettings({
       })
       await launchTokensAuthorize(url)
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err))
+      toast.error(
+        isTokensNotConfiguredError(err)
+          ? t("assistant.tokensNotConfigured")
+          : err instanceof Error
+            ? err.message
+            : String(err)
+      )
     }
   }, [canUseDeviceFlow, serverTokensSites, t, tokensStatus])
 
@@ -439,6 +446,12 @@ export function AccountProvidersSettings({
               {t("wb.retry")}
             </Button>
           </div>
+        )}
+
+        {tokensUnconfigured && (
+          <p className="rounded-2xl border border-border/70 bg-card px-4 py-3 text-xs leading-relaxed text-muted-foreground">
+            {tokensAvailability.hint || t("assistant.tokensNotConfigured")}
+          </p>
         )}
 
         {!providersHydrated ? (

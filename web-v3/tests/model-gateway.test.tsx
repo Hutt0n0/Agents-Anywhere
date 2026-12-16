@@ -221,29 +221,29 @@ describe("Model Gateway domain logic: multi-protocol drift isolation, apply in-p
               id: "claude-sonnet-4-6",
               owned_by: "anthropic",
               endpoints: [
-                { type: "messages", protocol: "anthropic", base_url: "https://tokens-anywhere.cn" },
-                { type: "chat_completions", protocol: "openai", base_url: "https://tokens-anywhere.cn/v1" },
+                { type: "messages", protocol: "anthropic", base_url: "https://tokens.aa.example.test" },
+                { type: "chat_completions", protocol: "openai", base_url: "https://tokens.aa.example.test/v1" },
               ],
             },
             {
               id: "gpt-5.4",
               owned_by: "openai",
               endpoints: [
-                { type: "responses", protocol: "openai-responses", base_url: "https://tokens-anywhere.cn/v1" },
-                { type: "chat_completions", protocol: "openai", base_url: "https://tokens-anywhere.cn/v1" },
+                { type: "responses", protocol: "openai-responses", base_url: "https://tokens.aa.example.test/v1" },
+                { type: "chat_completions", protocol: "openai", base_url: "https://tokens.aa.example.test/v1" },
               ],
             },
             {
               id: "gemini-2.5-pro",
               owned_by: "google",
               endpoints: [
-                { type: "gemini", protocol: "google-generative-ai", base_url: "https://tokens-anywhere.cn/gemini" },
+                { type: "gemini", protocol: "google-generative-ai", base_url: "https://tokens.aa.example.test/gemini" },
               ],
             },
             {
               id: "text-embedding-3-large",
               owned_by: "openai",
-              endpoints: [{ type: "embeddings", protocol: "openai", base_url: "https://tokens-anywhere.cn/v1" }],
+              endpoints: [{ type: "embeddings", protocol: "openai", base_url: "https://tokens.aa.example.test/v1" }],
             },
           ],
         }),
@@ -251,7 +251,7 @@ describe("Model Gateway domain logic: multi-protocol drift isolation, apply in-p
       )
     }) as typeof fetch
 
-    const catalog = await fetchTokensCatalog("https://tokens-anywhere.cn", "sk-tok-1")
+    const catalog = await fetchTokensCatalog("https://tokens.aa.example.test", "sk-tok-1")
     expect(catalog.endpoints.map((e) => e.format)).toEqual([
       "anthropic-messages",
       "openai-responses",
@@ -266,6 +266,7 @@ describe("Model Gateway domain logic: multi-protocol drift isolation, apply in-p
 
     const profile = buildTokensProfile({
       status: {
+        configured: true,
         connected: true,
         key: "sk-tok-1",
         prefix: "sk-tok-1",
@@ -273,7 +274,7 @@ describe("Model Gateway domain logic: multi-protocol drift isolation, apply in-p
         refreshed_at: null,
         kept: null,
         hint: null,
-        tokens_url: "https://tokens-anywhere.cn",
+        tokens_url: "https://tokens.aa.example.test",
         client_id: "aa-web",
       },
       source: "server",

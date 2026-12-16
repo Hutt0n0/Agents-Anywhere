@@ -22,6 +22,7 @@ import {
 
 import { UserAvatar } from "@/components/console/user-avatar"
 import { useI18n } from "@/components/i18n-provider"
+import { ShareAcceptDisabledNotice } from "@/components/share/share-accept-disabled"
 import {
   AuthHeaderActions,
   ResultCard,
@@ -37,6 +38,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { useServerCapabilities } from "@/hooks/use-server-capabilities"
 import {
   acceptShareInvite,
   ControlApiError,
@@ -110,6 +112,9 @@ function ShareAcceptPageInner() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const { ready, accounts, activeAccount, switchAccount, getFreshAccessToken, refreshDevices } = useWorkbench()
+  // Device Sharing is a server-side switch: a deployment that keeps it off answers every invite
+  // link with a short explanation instead of trying to accept a share it does not support.
+  const { deviceSharingEnabled, loaded: capabilitiesLoaded } = useServerCapabilities()
 
   const queryToken = (searchParams.get("token") ?? "").trim()
   const [hashToken, setHashToken] = useState("")
@@ -174,6 +179,7 @@ function ShareAcceptPageInner() {
 
   useEffect(() => {
     if (!ready || !hashChecked || !activeAccount) return
+    if (capabilitiesLoaded && !deviceSharingEnabled) return
     if (view.kind === "accepted") return
     if (!inviteToken) {
       setView({ kind: "invalid", message: t("sharing.acceptMissingToken") })
@@ -188,7 +194,7 @@ function ShareAcceptPageInner() {
     }
     // Re-verify automatically when the user switches accounts inline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, hashChecked, activeAccount?.accountId, inviteToken])
+  }, [ready, hashChecked, activeAccount?.accountId, inviteToken, capabilitiesLoaded, deviceSharingEnabled])
 
   const handleAccept = async (token: string) => {
     if (!activeAccount || accepting) return
@@ -217,6 +223,18 @@ function ShareAcceptPageInner() {
 
   if (!ready || !hashChecked || !activeAccount) {
     return <FullPageSpinner label={t("common.loading")} />
+  }
+
+  if (capabilitiesLoaded && !deviceSharingEnabled) {
+    return (
+      <SignInShell
+        brandName={APP_CONFIG.brandName}
+        homeHref="/"
+        headerEnd={<AuthHeaderActions />}
+      >
+        <ShareAcceptDisabledNotice onBack={() => router.push("/")} />
+      </SignInShell>
+    )
   }
 
   const switchAccountHref = buildSignInHref(returnTo, { addAccount: true })

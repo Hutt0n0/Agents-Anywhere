@@ -9,7 +9,6 @@ import {
   settingsSectionFrom,
   visibleSettingsSections,
 } from "@/components/workbench/settings-dialog"
-import { isOfficialCloudServer } from "@/lib/cli-commands"
 import { messages } from "@/lib/i18n"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
@@ -162,16 +161,12 @@ describe("Four-layer Settings IA, cross-layer wayfinding, and Apple UX copy", ()
     expect(enrollSrc).toContain("desktop.enrollConfirmNormal")
     expect(enrollSrc).toContain("desktop.enrollConfirmEncrypted")
     expect(enrollSrc).toContain("desktop.enrollNormalTradeoffUnofficial")
-    expect(enrollSrc).toContain("isOfficialCloudServer")
 
-    expect(isOfficialCloudServer("")).toBe(true)
-    expect(isOfficialCloudServer("https://v3.agents-anywhere.com/api/control")).toBe(true)
-    expect(isOfficialCloudServer("https://agents-anywhere.com")).toBe(true)
-    expect(isOfficialCloudServer("http://v3.agents-anywhere.com/api/control")).toBe(false)
-    expect(isOfficialCloudServer("https://selfhosted.example.com/api/control")).toBe(false)
-    expect(isOfficialCloudServer("http://127.0.0.1:8787")).toBe(false)
-    expect(isOfficialCloudServer("/api/control", "https://v3.agents-anywhere.com")).toBe(true)
-    expect(isOfficialCloudServer("/api/control", "https://aa.corp.internal")).toBe(false)
+    // Self-hosted only: no official cloud host may be recognized (or baked in) again.
+    const cliSrc = fs.readFileSync(path.join(ROOT, "lib/cli-commands.ts"), "utf8")
+    expect(cliSrc).not.toContain("isOfficialCloudServer")
+    expect(cliSrc).not.toContain("OFFICIAL_CLOUD_HOSTS")
+    expect(enrollSrc).not.toContain("isOfficialCloudServer")
 
     const deviceDialogSrc = fs.readFileSync(
       path.join(ROOT, "components/workbench/device-settings-dialog.tsx"),

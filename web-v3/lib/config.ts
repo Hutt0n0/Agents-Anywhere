@@ -11,10 +11,11 @@ export const APP_CONFIG = {
   description: "Local-first cross-device Agent Workbench with Orches (v3).",
   defaultLocale: "zh-CN" as "en" | "zh-CN",
   enableAdminConsole: true,
+  // No cloud server is baked in: self-hosted deployments set NEXT_PUBLIC_AA_CLOUD_URL.
+  // An empty value makes the sign-in screen ask for the server address instead of
+  // offering a one-click "cloud" option that would point at someone else's server.
   cloudServerUrl:
-    (process.env.NEXT_PUBLIC_AA_CLOUD_URL ?? "https://v3.agents-anywhere.com/api/control")
-      .trim()
-      .replace(/\/+$/, "") || "https://v3.agents-anywhere.com/api/control",
+    (process.env.NEXT_PUBLIC_AA_CLOUD_URL ?? "").trim().replace(/\/+$/, ""),
   termsUrl: cleanLegalUrl(process.env.NEXT_PUBLIC_AA_TERMS_URL, "/terms"),
   privacyUrl: cleanLegalUrl(process.env.NEXT_PUBLIC_AA_PRIVACY_URL, "/privacy"),
 } as const

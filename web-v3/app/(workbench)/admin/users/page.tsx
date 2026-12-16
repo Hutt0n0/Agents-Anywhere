@@ -36,6 +36,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
+import { useServerCapabilities } from "@/hooks/use-server-capabilities"
 import {
   createAdminUser,
   deleteAdminUser,
@@ -62,6 +63,11 @@ function formatIsoShort(raw: string | null): string {
 export default function AdminUsersPage() {
   const { t } = useI18n()
   const { activeAccount, getFreshAccessToken } = useWorkbench()
+  // A single-owner deployment keeps registration closed: adding members and changing roles are
+  // multi-user management, so those entries are withdrawn while the member list stays readable.
+  // The admin "create account" / role API calls below are untouched — only their entry points hide.
+  const { registrationOpen, loaded: capabilitiesLoaded } = useServerCapabilities()
+  const registrationClosed = capabilitiesLoaded && !registrationOpen
 
   const [users, setUsers] = useState<AdminUserSummary[]>([])
   const [total, setTotal] = useState(0)
@@ -290,14 +296,16 @@ export default function AdminUsersPage() {
               <EyeIcon className="size-3.5" />
               {t("admin.users.inspect")}
             </Button>
-            <Button
-              size="xs"
-              variant="outline"
-              disabled={isSelf || isBusy}
-              onClick={() => void handleToggleRole(u)}
-            >
-              {u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote")}
-            </Button>
+            {!registrationClosed && (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={isSelf || isBusy}
+                onClick={() => void handleToggleRole(u)}
+              >
+                {u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote")}
+              </Button>
+            )}
             <Button
               size="xs"
               variant="outline"
@@ -333,13 +341,24 @@ export default function AdminUsersPage() {
               <RefreshCwIcon className={cn("size-3.5", loading && "animate-spin")} />
               {t("common.refresh")}
             </Button>
-            <Button size="sm" onClick={() => setCreateOpen(true)}>
-              <PlusIcon className="size-3.5" />
-              {t("admin.users.create")}
-            </Button>
+            {!registrationClosed && (
+              <Button size="sm" onClick={() => setCreateOpen(true)}>
+                <PlusIcon className="size-3.5" />
+                {t("admin.users.create")}
+              </Button>
+            )}
           </div>
         }
       />
+
+      {registrationClosed && (
+        <p
+          data-slot="admin-users-registration-closed"
+          className="text-xs leading-relaxed text-muted-foreground"
+        >
+          {t("admin.users.registrationClosedHint")}
+        </p>
+      )}
 
       <div className="flex min-w-0 flex-wrap items-center gap-2.5">
         <SearchInput
@@ -425,13 +444,15 @@ export default function AdminUsersPage() {
                 onSelect: () => setInspectUserId(u.id),
               },
               { type: "separator" },
-              {
-                id: "toggle-role",
-                label: u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote"),
-                icon: "shield",
-                disabled: isSelf || isBusy,
-                onSelect: () => void handleToggleRole(u),
-              },
+              registrationClosed
+                ? null
+                : {
+                    id: "toggle-role",
+                    label: u.role === "admin" ? t("admin.users.demote") : t("admin.users.promote"),
+                    icon: "shield",
+                    disabled: isSelf || isBusy,
+                    onSelect: () => void handleToggleRole(u),
+                  },
               {
                 id: "toggle-disabled",
                 label: u.disabled ? t("admin.users.enable") : t("admin.users.disable"),

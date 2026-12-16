@@ -41,6 +41,7 @@ import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import type { ProfileBindingOverview } from "@/components/workbench/use-device-bindings"
+import { isTokensNotConfiguredError } from "@/lib/assistant/tokens"
 import {
   ALL_PROVIDER_FORMATS,
   formatFullLabel,
@@ -445,7 +446,13 @@ export function ModelProfileEditor({
         )
         return profile
       } catch (err) {
-        toast.error(err instanceof Error ? err.message : String(err))
+        toast.error(
+          isTokensNotConfiguredError(err)
+            ? t("assistant.tokensNotConfigured")
+            : err instanceof Error
+              ? err.message
+              : String(err)
+        )
         return null
       } finally {
         setSaving(false)

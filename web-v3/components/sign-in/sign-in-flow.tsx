@@ -15,6 +15,7 @@ import { DesktopServerChoice } from "@/components/desktop/desktop-server-choice"
 import { Field, Notice } from "@/components/field"
 import { useI18n } from "@/components/i18n-provider"
 import { AnywhereIcon } from "@/components/sign-in/anywhere-icon"
+import { RegisterModeSwitch } from "@/components/sign-in/register-mode-switch"
 import { Spinner } from "@/components/spinner"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -667,18 +668,7 @@ export function SignInFlowBody({ controller }: { controller: SignInController })
                     : t("signIn.submit")}
               </Button>
 
-              {config && !config.needs_bootstrap && config.registration_open && (
-                <div className="pt-1 text-center">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setMode((m) => (m === "login" ? "register" : "login"))}
-                  >
-                    {mode === "login" ? t("signIn.switchToRegister") : t("signIn.switchToLogin")}
-                  </Button>
-                </div>
-              )}
+              <RegisterModeSwitch config={config} mode={mode} onChange={setMode} />
 
               <p className="text-center text-xs text-muted-foreground">{t("signIn.localHint")}</p>
               <LegalNotice termsUrl={config?.terms_url} privacyUrl={config?.privacy_url} />

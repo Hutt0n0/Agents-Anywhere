@@ -40,12 +40,14 @@ import { Switch } from "@/components/ui/switch"
 import { AgentIcon } from "@/components/workbench/agent-icon"
 import { DeviceRemoteUpdateCard } from "@/components/workbench/device-remote-update-card"
 import { DeviceSharePanel } from "@/components/workbench/device-share-panel"
+import { DeviceSharingGate } from "@/components/workbench/device-sharing-gate"
 import { DEVICE_COLOR_PALETTE, DeviceColorSwatchGroup, resolveDeviceColor } from "@/components/workbench/device-status"
 import { FolderPickerDialog } from "@/components/workbench/folder-picker"
 import { ProxyConfigCard, validateProxyUrlClient } from "@/components/workbench/proxy-controls"
 import { Card, Group, Note, Row } from "@/components/workbench/settings-parts"
 import { SplitDialog, type SplitSection } from "@/components/workbench/split-dialog"
 import { useWorkbenchUi } from "@/components/workbench/workbench-ui"
+import { useServerCapabilities } from "@/hooks/use-server-capabilities"
 import { leaveSharedDevice } from "@/lib/api/control-http"
 import type { DeviceTunnelManager } from "@/lib/mesh/device-tunnel"
 import { formatKeyFingerprint } from "@/lib/mesh/pairing"
@@ -76,6 +78,22 @@ type TunnelDevice = Pick<
   "id" | "mode_hint" | "presence" | "color" | "ownership" | "owner_display_name" | "share_id"
 >
 export type DeviceSection = "general" | "encryption" | "permissions" | "sharing" | "hidden"
+
+/**
+ * The Sharing tab exists only for an owned device, for a signed-in account, on a deployment whose
+ * `/auth/config` has `device_sharing_enabled: true`. Kept pure so the entry-point rule is testable.
+ */
+export function shouldShowDeviceSharingTab({
+  isShared,
+  hasActiveAccount,
+  deviceSharingEnabled,
+}: {
+  isShared: boolean
+  hasActiveAccount: boolean
+  deviceSharingEnabled: boolean
+}): boolean {
+  return !isShared && hasActiveAccount && deviceSharingEnabled
+}
 
 const IDLE_SLEEP_OPTIONS: (number | null)[] = [900, 1800, 3600, 7200, null]
 
@@ -154,6 +172,9 @@ export function DeviceSettingsDialog({
     refreshDevices,
   } = useWorkbench()
   const [prefs] = useLocalPrefs(activeAccount?.accountId)
+  // Device Sharing is a server-side switch (`/auth/config.device_sharing_enabled`): when this
+  // single-owner deployment has it off, the Sharing tab and its panel are never rendered.
+  const { deviceSharingEnabled } = useServerCapabilities()
   const localPins = useMemo(() => new Set(prefs.pins), [prefs.pins])
   const deviceIdsForTemp = useMemo(() => (device ? [device.id] : []), [device])
   const tempContext = useTemporarySessionContext(deviceIdsForTemp)
@@ -305,7 +326,11 @@ export function DeviceSettingsDialog({
   // (where it controls loopback `127.0.0.1` Local MCP only; Cloud MCP remains strictly blocked).
   const showPermissionsTab = !isShared && (!encrypted || Boolean(isLocal && bridge))
   const showEncryptionTab = !isShared || encrypted
-  const showSharingTab = !isShared && Boolean(activeAccount)
+  const showSharingTab = shouldShowDeviceSharingTab({
+    isShared,
+    hasActiveAccount: Boolean(activeAccount),
+    deviceSharingEnabled,
+  })
 
   const sections: SplitSection<DeviceSection>[] = [
     { id: "general", label: t("settings.nav.general"), Icon: SlidersHorizontalIcon },
@@ -1330,12 +1355,16 @@ export function DeviceSettingsDialog({
           )}
 
           {shown === "sharing" && !isShared && device && (
-            <DeviceSharePanel
-              deviceId={device.id}
-              encrypted={encrypted}
-              onRevokedMember={() => void loadPaired()}
-              onNavigateHelp={() => onOpenChange(false)}
-            />
+            // Belt and braces: the tab above is already gone when sharing is off, and the panel
+            // (which keeps all of its code) is simply never mounted.
+            <DeviceSharingGate enabled={deviceSharingEnabled}>
+              <DeviceSharePanel
+                deviceId={device.id}
+                encrypted={encrypted}
+                onRevokedMember={() => void loadPaired()}
+                onNavigateHelp={() => onOpenChange(false)}
+              />
+            </DeviceSharingGate>
           )}
 
           {shown === "hidden" && (

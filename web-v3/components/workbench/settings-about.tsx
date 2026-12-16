@@ -15,8 +15,11 @@ import { Card, Group, Row } from "@/components/workbench/settings-parts"
 import { COMPILED_APP_VERSION, COMPILED_CHANGELOG } from "@/lib/generated/changelog"
 import { getDesktopBridge, isDesktopApp } from "@/lib/platform/desktop"
 
-const REPO_URL = "https://github.com/anywhere-labs/Agents-Anywhere"
-const ISSUES_URL = "https://github.com/anywhere-labs/Agents-Anywhere/issues"
+// Deployment-owned source/feedback links. Empty by default so a self-hosted build
+// never points users at someone else's repository; set the NEXT_PUBLIC_ variants
+// to show the rows.
+const REPO_URL = (process.env.NEXT_PUBLIC_AA_REPO_URL ?? "").trim()
+const ISSUES_URL = (process.env.NEXT_PUBLIC_AA_ISSUES_URL ?? "").trim()
 
 export function SettingsAboutSection({ onClose }: { onClose: () => void }) {
   const { t } = useI18n()
@@ -54,18 +57,22 @@ export function SettingsAboutSection({ onClose }: { onClose: () => void }) {
 
       <Group title={t("settings.about.linksTitle")}>
         <Card>
-          <Row label={t("settings.about.sourceCode")} hint="github.com/anywhere-labs/Agents-Anywhere">
-            <Button variant="outline" size="sm" onClick={() => openExternal(REPO_URL)}>
-              <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
-              {t("settings.about.openLink")}
-            </Button>
-          </Row>
-          <Row label={t("settings.about.feedback")} hint={t("settings.about.feedbackHint")}>
-            <Button variant="outline" size="sm" onClick={() => openExternal(ISSUES_URL)}>
-              <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
-              {t("settings.about.openLink")}
-            </Button>
-          </Row>
+          {REPO_URL !== "" && (
+            <Row label={t("settings.about.sourceCode")} hint={REPO_URL}>
+              <Button variant="outline" size="sm" onClick={() => openExternal(REPO_URL)}>
+                <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+                {t("settings.about.openLink")}
+              </Button>
+            </Row>
+          )}
+          {ISSUES_URL !== "" && (
+            <Row label={t("settings.about.feedback")} hint={t("settings.about.feedbackHint")}>
+              <Button variant="outline" size="sm" onClick={() => openExternal(ISSUES_URL)}>
+                <ExternalLinkIcon className="size-3.5" aria-hidden="true" />
+                {t("settings.about.openLink")}
+              </Button>
+            </Row>
+          )}
           <Row label={t("settings.about.legal")}>
             <div className="flex items-center gap-2">
               <Button

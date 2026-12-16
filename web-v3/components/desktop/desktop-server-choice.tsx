@@ -1,9 +1,11 @@
 "use client"
 
-// AA v2 Desktop server choice interaction (mirrors `desktop-workbench/renderer/src/components/auth/login-screen.tsx`):
-//   1. Primary 1-click button: "Sign in to Agents Anywhere Cloud" (uses built-in official cloud URL)
-//   2. Secondary ghost disclosure button: "Connect to your own Agents Anywhere server"
-//      -> expands "OR" divider + labeled Server URL input (auto-prepending `https://`) + "Connect to server".
+// Desktop server choice interaction:
+//   1. When a cloud server is configured (`NEXT_PUBLIC_AA_CLOUD_URL`), a primary 1-click
+//      button signs in to it.
+//   2. A secondary ghost disclosure button expands "OR" divider + labeled Server URL input
+//      (auto-prepending `https://`) + "Connect to server".
+// No cloud URL is baked in, so a self-hosted build shows the server URL field directly.
 import { useState } from "react"
 import { CloudIcon, ServerIcon } from "lucide-react"
 
@@ -35,9 +37,10 @@ export function DesktopServerChoice({
   onConnectCustom: (normalizedUrl: string) => void | Promise<void>
 }) {
   const { t } = useI18n()
+  const hasCloud = APP_CONFIG.cloudServerUrl !== ""
   const prefilledCustom =
     initialCustomUrl && initialCustomUrl !== APP_CONFIG.cloudServerUrl ? initialCustomUrl : ""
-  const [showSelfHosted, setShowSelfHosted] = useState(Boolean(prefilledCustom))
+  const [showSelfHosted, setShowSelfHosted] = useState(!hasCloud || Boolean(prefilledCustom))
   const [customUrl, setCustomUrl] = useState(prefilledCustom)
   const [validationError, setValidationError] = useState<string | null>(null)
   const busy = busyTarget !== null
@@ -55,24 +58,26 @@ export function DesktopServerChoice({
 
   return (
     <div className={compact ? "flex flex-col gap-3" : "flex flex-col gap-5"}>
-      <Button
-        type="button"
-        size={compact ? "default" : "lg"}
-        className="w-full"
-        disabled={disabled || busy}
-        onClick={() => {
-          setValidationError(null)
-          onClearError?.()
-          void onConnectCloud()
-        }}
-      >
-        {busyTarget === "cloud" ? (
-          <Spinner className="size-4 text-primary-foreground" />
-        ) : (
-          <CloudIcon className="size-4" />
-        )}
-        <span>{busyTarget === "cloud" ? t("signIn.connecting") : t("signIn.cloudButton")}</span>
-      </Button>
+      {hasCloud && (
+        <Button
+          type="button"
+          size={compact ? "default" : "lg"}
+          className="w-full"
+          disabled={disabled || busy}
+          onClick={() => {
+            setValidationError(null)
+            onClearError?.()
+            void onConnectCloud()
+          }}
+        >
+          {busyTarget === "cloud" ? (
+            <Spinner className="size-4 text-primary-foreground" />
+          ) : (
+            <CloudIcon className="size-4" />
+          )}
+          <span>{busyTarget === "cloud" ? t("signIn.connecting") : t("signIn.cloudButton")}</span>
+        </Button>
+      )}
 
       {!showSelfHosted && error && busyTarget === null && (
         <p role="alert" className="text-center text-sm text-destructive">
@@ -89,11 +94,13 @@ export function DesktopServerChoice({
             submitCustom()
           }}
         >
-          <div className="flex items-center gap-3 text-xs text-muted-foreground">
-            <span className="h-px flex-1 bg-border" />
-            <span className="uppercase">{t("common.or")}</span>
-            <span className="h-px flex-1 bg-border" />
-          </div>
+          {hasCloud && (
+            <div className="flex items-center gap-3 text-xs text-muted-foreground">
+              <span className="h-px flex-1 bg-border" />
+              <span className="uppercase">{t("common.or")}</span>
+              <span className="h-px flex-1 bg-border" />
+            </div>
+          )}
           <Field
             label={t("signIn.selfHosted")}
             error={validationError ?? (busyTarget === null ? error : null)}

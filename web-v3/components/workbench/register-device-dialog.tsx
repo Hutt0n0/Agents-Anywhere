@@ -52,7 +52,7 @@ import {
   buildDesktopLoginDeepLink,
   triggerCustomProtocolUrl,
 } from "@/lib/auth/desktop-handoff"
-import { formatCliLoginCommand } from "@/lib/cli-commands"
+import { formatCliLoginCommand, resolveCliServerOrigin } from "@/lib/cli-commands"
 import { formatCrockfordCode8, normalizeCrockfordCode8 } from "@/lib/mesh/pairing"
 import { isDesktopApp } from "@/lib/platform/desktop"
 import { useWorkbench } from "@/lib/state/workbench-context"
@@ -66,7 +66,10 @@ import type {
 } from "@/lib/types/v3"
 import { cn } from "@/lib/utils"
 
-export const DESKTOP_DOWNLOAD_URL = "https://github.com/anywhere-labs/Agents-Anywhere/releases/latest"
+// Deployment-owned desktop download page. Empty by default so a self-hosted build
+// never sends users to an upstream release page; set NEXT_PUBLIC_AA_DESKTOP_DOWNLOAD_URL
+// to show the download entry points.
+export const DESKTOP_DOWNLOAD_URL = (process.env.NEXT_PUBLIC_AA_DESKTOP_DOWNLOAD_URL ?? "").trim()
 const HANDOFF_POLL_INTERVAL_MS = 1500
 
 export type RegisterDeviceMethod = "choose" | "desktop" | "cli"
@@ -274,7 +277,9 @@ export function RegisterDeviceDialog({
   const [submitting, setSubmitting] = useState(false)
   const [created, setCreated] = useState<RegisterDeviceResponse | null>(null)
 
-  const loginCommand = formatCliLoginCommand("aa-connector", activeAccount?.serverUrl)
+  // The stored value is a path (`/api/control`) behind a same-origin deployment, so resolve it to
+  // an absolute origin before it reaches a copyable `--server` flag.
+  const loginCommand = formatCliLoginCommand("aa-connector", resolveCliServerOrigin(activeAccount?.serverUrl))
 
   const normalized = normalizeCrockfordCode8(codeInput)
   const formatted = normalized ? `${normalized.slice(0, 4)}-${normalized.slice(4)}` : null
@@ -588,15 +593,17 @@ export function RegisterDeviceDialog({
                           {t("devices.addDesktopReopen")}
                         </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        nativeButton={false}
-                        render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
-                      >
-                        <ExternalLinkIcon className="size-3.5" />
-                        {t("devices.addDesktopDownload")}
-                      </Button>
+                      {DESKTOP_DOWNLOAD_URL && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          nativeButton={false}
+                          render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
+                        >
+                          <ExternalLinkIcon className="size-3.5" />
+                          {t("devices.addDesktopDownload")}
+                        </Button>
+                      )}
                     </div>
                   </div>
                   <DialogFooter>
@@ -623,14 +630,16 @@ export function RegisterDeviceDialog({
                 <DialogFooter>
                   {!desktopApp && activeAccount ? (
                     <>
-                      <Button
-                        variant="outline"
-                        nativeButton={false}
-                        render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
-                      >
-                        <ExternalLinkIcon className="size-4" />
-                        {t("devices.addDesktopDownload")}
-                      </Button>
+                      {DESKTOP_DOWNLOAD_URL && (
+                        <Button
+                          variant="outline"
+                          nativeButton={false}
+                          render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
+                        >
+                          <ExternalLinkIcon className="size-4" />
+                          {t("devices.addDesktopDownload")}
+                        </Button>
+                      )}
                       <Button
                         type="button"
                         data-add-desktop-deeplink=""
@@ -645,13 +654,15 @@ export function RegisterDeviceDialog({
                       <Button variant="outline" onClick={() => handleClose(false)}>
                         {t("common.close")}
                       </Button>
-                      <Button
-                        nativeButton={false}
-                        render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
-                      >
-                        <ExternalLinkIcon className="size-4" />
-                        {t("devices.addDesktopDownload")}
-                      </Button>
+                      {DESKTOP_DOWNLOAD_URL && (
+                        <Button
+                          nativeButton={false}
+                          render={<a href={DESKTOP_DOWNLOAD_URL} target="_blank" rel="noreferrer" />}
+                        >
+                          <ExternalLinkIcon className="size-4" />
+                          {t("devices.addDesktopDownload")}
+                        </Button>
+                      )}
                     </>
                   )}
                 </DialogFooter>

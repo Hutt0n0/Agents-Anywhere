@@ -89,7 +89,7 @@ function installFakeWindow(initialUrl = "/", initialState: unknown = null) {
     }),
     history: historyObj,
     get location() {
-      const parsed = new URL(currentUrl, "https://v3.agents-anywhere.com")
+      const parsed = new URL(currentUrl, "https://aa.example.test")
       return {
         href: parsed.href,
         origin: parsed.origin,
@@ -406,7 +406,7 @@ describe("mobile/PWA single-entry history guard", () => {
     expect(env.getUrl()).toBe("/previews?device=dev-1")
 
     // Same-origin absolute URL is downgraded; cross-origin URL passes through untouched
-    window.history.pushState({ __NA: true }, "", "https://v3.agents-anywhere.com/orches")
+    window.history.pushState({ __NA: true }, "", "https://aa.example.test/orches")
     expect(env.getHistoryLength()).toBe(1)
     expect(window.location.pathname).toBe("/orches")
     expect(env.nativePushState).not.toHaveBeenCalled()
