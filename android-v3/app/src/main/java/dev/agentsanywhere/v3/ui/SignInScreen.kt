@@ -101,13 +101,27 @@ private sealed interface ManualStep {
     data object Success : ManualStep
 }
 
-private const val ANYWHERE_CLOUD_URL = "https://v3.agents-anywhere.com/api/control"
+/**
+ * Optional preconfigured cloud control-plane address.
+ *
+ * Fully self-hosted: this ships empty, so the "连接 Anywhere Cloud" entry is hidden and the server
+ * field is left blank for manual entry. A deployment that really operates a shared cloud control
+ * plane can set it explicitly here.
+ */
+private const val ANYWHERE_CLOUD_URL = ""
+
+/** Neutral placeholder used only by DEBUG preview states (never a real host). */
+private const val ANYWHERE_CLOUD_PREVIEW_URL = "https://aa.example.test/api/control"
+
+/** `true` only when a deployment explicitly configured [ANYWHERE_CLOUD_URL]. */
+private val hasCloudUrl: Boolean get() = ANYWHERE_CLOUD_URL.isNotBlank()
 
 /**
  * 1:1 Android counterpart to iOS `SignInView.swift`:
  * - Clean centered brand lockup (`AAWordmark(42f)` + `"将这台设备连接到你的工作区。"`)
  * - Primary prominent Liquid Glass CTA: **`扫码登录`** (`ScanQrCode`) → [QrCodeLoginSheet]
- * - Secondary Liquid Glass CTA: **`手动登录`** (`Link`) → [ManualLoginSheet] (Anywhere Cloud / Self-hosted + RFC 8628 + Local)
+ * - Secondary Liquid Glass CTA: **`手动登录`** (`Link`) → [ManualLoginSheet] (self-hosted + RFC 8628 + Local;
+ *   the "连接 Anywhere Cloud" entry only appears when [ANYWHERE_CLOUD_URL] is explicitly configured)
  * - Bottom safe-area link: **`隐私政策`** → [PrivacyPolicySheet].
  */
 @Composable
@@ -122,7 +136,7 @@ fun SignInScreen(
                 "qr" -> ActiveSignInSheet.Qr()
                 "qr_confirm" -> ActiveSignInSheet.Qr(
                     debugConfirm = MobileLoginPayload(
-                        serverUrl = ANYWHERE_CLOUD_URL,
+                        serverUrl = ANYWHERE_CLOUD_PREVIEW_URL,
                         userId = "usr_demo",
                         userLabel = "t4wefan@gmail.com",
                         loginToken = "demo_tok",
@@ -355,21 +369,30 @@ private fun ManualLoginSheet(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             AAText(
-                                "选择要连接的控制面服务器，或输入你自己的自托管地址。",
+                                if (hasCloudUrl) {
+                                    "选择要连接的控制面服务器，或输入你自己的自托管地址。"
+                                } else {
+                                    "连接你自己的自托管控制面服务器，地址由部署方提供。"
+                                },
                                 font = AAFonts.subheadline,
                                 color = c.secondaryLabel,
                             )
-                            GlassButton(
-                                title = if (busy) "正在连接 Anywhere Cloud…" else "连接 Anywhere Cloud",
-                                symbol = "Cloud",
-                                prominent = true,
-                                enabled = !busy,
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { scope.launch { probeAndRoute(ANYWHERE_CLOUD_URL) } },
-                            )
+                            // No built-in official cloud address: hide the one-tap cloud entry and require
+                            // typing the server address instead (no silent fallback to a vendor host).
+                            if (hasCloudUrl) {
+                                GlassButton(
+                                    title = if (busy) "正在连接 Anywhere Cloud…" else "连接 Anywhere Cloud",
+                                    symbol = "Cloud",
+                                    prominent = true,
+                                    enabled = !busy,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    onClick = { scope.launch { probeAndRoute(ANYWHERE_CLOUD_URL) } },
+                                )
+                            }
                             GlassButton(
                                 title = "连接自托管服务器",
                                 symbol = "Server",
+                                prominent = !hasCloudUrl,
                                 enabled = !busy,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = { push(ManualStep.SelfHosted) },

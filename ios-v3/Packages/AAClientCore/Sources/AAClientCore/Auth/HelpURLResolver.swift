@@ -1,42 +1,47 @@
 // Resolves the Web Help Center URL (`/help`) for the currently connected Agents Anywhere backend.
 // Ensures `/api/control` is always stripped so links never turn into `/api/control/help`.
+//
+// This client is fully self-hosted: it has no built-in official cloud origin, so there is no
+// "official" fallback URL baked into the binary. Callers get `nil` when neither the server
+// (server config / QR payload) nor the locally configured server address provides an origin, and
+// the UI degrades by hiding the Help entry instead of linking to a vendor site.
 
 import Foundation
 
 public enum HelpURLResolver {
-    public static let defaultCloudWebOrigin = "https://v3.agents-anywhere.com"
-    public static let defaultCloudHelpURL = URL(string: "https://v3.agents-anywhere.com/help")!
-
     /// Resolves the Web origin/base URL (scheme + host + optional port + optional reverse-proxy subpath,
     /// without trailing slash or `/api/control`).
     ///
     /// Priority:
     /// 1. Explicit `webOrigin` (when provided by server config or QR payload for split-origin deployments).
     /// 2. Derived from `serverURL` after stripping query/fragment, trailing slashes, and trailing `/api/control`.
-    /// 3. Official cloud origin (`https://v3.agents-anywhere.com`).
+    ///
+    /// - Returns: `nil` when neither input yields a valid HTTP(S) origin. There is intentionally no
+    ///   built-in vendor fallback.
     public static func resolveWebBaseURL(
         webOrigin: String? = nil,
         serverURL: String? = nil
-    ) -> URL {
+    ) -> URL? {
         if let explicit = normalizeBaseURL(webOrigin, stripControlSuffix: true) {
             return explicit
         }
-        if let derived = normalizeBaseURL(serverURL, stripControlSuffix: true) {
-            return derived
-        }
-        return URL(string: defaultCloudWebOrigin)!
+        return normalizeBaseURL(serverURL, stripControlSuffix: true)
     }
 
     /// Resolves a Help Center URL (default `/help`), preserving any reverse-proxy subpath
     /// and never appending `/help` onto `/api/control`.
+    ///
+    /// - Returns: `nil` when no origin is configured (signed out, blank, or invalid input); callers
+    ///   should then hide the Help entry rather than fall back to a vendor-hosted page.
     public static func resolveHelpURL(
         webOrigin: String? = nil,
         serverURL: String? = nil,
         path: String = "/help"
-    ) -> URL {
-        let base = resolveWebBaseURL(webOrigin: webOrigin, serverURL: serverURL)
-        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
-            return defaultCloudHelpURL
+    ) -> URL? {
+        guard let base = resolveWebBaseURL(webOrigin: webOrigin, serverURL: serverURL),
+              var components = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        else {
+            return nil
         }
         components.query = nil
         components.fragment = nil
@@ -52,7 +57,7 @@ public enum HelpURLResolver {
         }
 
         components.path = basePath + normalizedSubpath
-        return components.url ?? defaultCloudHelpURL
+        return components.url
     }
 
     private static func normalizeBaseURL(_ raw: String?, stripControlSuffix: Bool) -> URL? {

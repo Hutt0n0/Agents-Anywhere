@@ -387,19 +387,23 @@ private fun SettingsRootPage(
                 value = if (trustedCount > 0) "$trustedCount 台已批准" else null,
                 onClick = { onNavigate(SettingsPage.Encryption) },
             )
-            SettingsDivider(hairline)
-            SettingsNavRow(
-                "帮助中心",
-                "CircleHelp",
-                trailingSymbol = "ArrowUpRight",
-                onClick = {
-                    val helpUrl = state.resolveHelpCenterUrl()
-                    if (!SystemBrowserLauncher.open(context, helpUrl)) {
-                        state.copyToClipboard(helpUrl)
-                        state.showToast("未找到可用浏览器，已复制帮助中心链接")
-                    }
-                },
-            )
+            // Only offered when the configured server origin yields a Help Center URL.
+            // This client has no built-in official Help Center fallback.
+            val helpCenterUrl = state.resolveHelpCenterUrl()
+            if (helpCenterUrl != null) {
+                SettingsDivider(hairline)
+                SettingsNavRow(
+                    "帮助中心",
+                    "CircleHelp",
+                    trailingSymbol = "ArrowUpRight",
+                    onClick = {
+                        if (!SystemBrowserLauncher.open(context, helpCenterUrl)) {
+                            state.copyToClipboard(helpCenterUrl)
+                            state.showToast("未找到可用浏览器，已复制帮助中心链接")
+                        }
+                    },
+                )
+            }
             SettingsDivider(hairline)
             SettingsNavRow("关于", "Info", value = APP_VERSION_LABEL, onClick = { onNavigate(SettingsPage.About) })
         }

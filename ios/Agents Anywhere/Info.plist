@@ -17,6 +17,14 @@
 			</array>
 		</dict>
 	</array>
+	<!-- Deployment-supplied addresses. Both are empty in the shipped build: set
+	     them when building a deployment so no vendor endpoint is compiled in.
+	     Empty AgentsAnywhereDefaultServerURL hides the service sign-in button;
+	     empty AgentsAnywhereDesktopDownloadURL hides the desktop download action. -->
+	<key>AgentsAnywhereDefaultServerURL</key>
+	<string></string>
+	<key>AgentsAnywhereDesktopDownloadURL</key>
+	<string></string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

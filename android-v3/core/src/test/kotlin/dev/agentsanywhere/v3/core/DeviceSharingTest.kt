@@ -58,10 +58,10 @@ class DeviceSharingTest {
 
     @Test
     fun shareInviteLinkParserHandlesHashQueryAndCustomScheme() {
-        val hashLink = ShareInviteLinkParser.parse("https://v3.agents-anywhere.com/share/accept#token=shr_abc123")
+        val hashLink = ShareInviteLinkParser.parse("https://aa.example.test/share/accept#token=shr_abc123")
         assertNotNull(hashLink)
         assertEquals("shr_abc123", hashLink.token)
-        assertEquals("https://v3.agents-anywhere.com", hashLink.serverOrigin)
+        assertEquals("https://aa.example.test", hashLink.serverOrigin)
 
         val queryLink = ShareInviteLinkParser.parse("https://example.com:8443/share/accept?foo=1&token=tok%2B42")
         assertNotNull(queryLink)
@@ -73,10 +73,10 @@ class DeviceSharingTest {
         assertEquals("custom_tok", appLink.token)
         assertNull(appLink.serverOrigin)
 
-        assertNull(ShareInviteLinkParser.parse("https://v3.agents-anywhere.com/share/accept"))
-        assertNull(ShareInviteLinkParser.parse("https://v3.agents-anywhere.com/claim?token=abc"))
+        assertNull(ShareInviteLinkParser.parse("https://aa.example.test/share/accept"))
+        assertNull(ShareInviteLinkParser.parse("https://aa.example.test/claim?token=abc"))
 
-        val qr = MobileQrParser.parse("https://v3.agents-anywhere.com/share/accept#token=shr_qr9")
+        val qr = MobileQrParser.parse("https://aa.example.test/share/accept#token=shr_qr9")
         val outcome = assertIs<MobileQrScanOutcome.ShareInvite>(qr)
         assertEquals("shr_qr9", outcome.token)
     }
@@ -273,7 +273,7 @@ class DeviceSharingTest {
             {
               "invite": {"invite_id": "inv-1", "device_id": "dev-1", "max_uses": 1, "use_count": 0},
               "token": "tok_xyz",
-              "share_url": "https://v3.agents-anywhere.com/share/accept#token=tok_xyz"
+              "share_url": "https://aa.example.test/share/accept#token=tok_xyz"
             }
             """.trimIndent(),
         )

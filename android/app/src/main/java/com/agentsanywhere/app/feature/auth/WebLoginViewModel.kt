@@ -152,6 +152,8 @@ class WebLoginViewModel(application: Application) : AndroidViewModel(application
 
     private fun hostChoiceState() = WebLoginState.HostChoice(
         officialServiceAvailable = AppConfig.OFFICIAL_SERVER_URL.isNotBlank(),
+        // Without a built-in server the address field is the only way in.
+        selfHostExpanded = AppConfig.OFFICIAL_SERVER_URL.isBlank(),
         serverUrl = controller.savedServerUrl(),
     )
 

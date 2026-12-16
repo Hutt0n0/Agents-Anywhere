@@ -4,6 +4,10 @@
 <dict>
 	<key>AADisplayVersion</key>
 	<string>3.0.0-beta.7</string>
+	<!-- Optional deployment support link (privacy policy "支持渠道"). Empty by default: this client
+	     ships without any official/branded domain. Set AA_SUPPORT_URL in Config/*.xcconfig to fill it. -->
+	<key>AASupportURL</key>
+	<string>$(AA_SUPPORT_URL)</string>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

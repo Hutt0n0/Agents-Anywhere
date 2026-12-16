@@ -49,8 +49,8 @@
     <string name="auth_password_login">Account Password Login</string>
     <string name="auth_continue_qr">Scan to Login</string>
     <string name="auth_host_choice_title">Choose a login service</string>
-    <string name="auth_official_service">Sign in to Agents Anywhere Cloud</string>
-    <string name="auth_official_service_description">Use the Agents Anywhere online service</string>
+    <string name="auth_official_service">Sign in to the configured service</string>
+    <string name="auth_official_service_description">Use the server address this build was configured with</string>
     <string name="auth_self_host_service">Connect to your own server instance</string>
     <string name="auth_or">OR</string>
     <string name="auth_connect_server">Connect to server</string>
@@ -658,7 +658,7 @@
     <string name="update_download_failed">The update could not be downloaded. Please try again.</string>
     <string name="update_up_to_date">You are using the latest version.</string>
     <string name="update_check_failed">Could not check for updates.</string>
-    <string name="profile_official_service">Official Service</string>
+    <string name="profile_official_service">Configured service</string>
     <string name="profile_self_hosted">Self-host Service</string>
     <string name="profile_sign_out">Sign out</string>
     <string name="profile_account_fallback">Account</string>

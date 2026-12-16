@@ -56,6 +56,17 @@ prevents an in-place update of an installed app signed with another key.
 `local.properties` remains machine-specific and ignored. The manifest allows
 HTTP for local/self-hosted addresses; use HTTPS for public service endpoints.
 
+No vendor address is compiled in. Three optional settings, read from
+`gradle.properties` or the ignored `local.properties`, fill them in for a
+deployment; each defaults to empty and an empty value disables the matching
+entry instead of falling back to an official site:
+
+| Setting | Effect when set | Effect when empty |
+| --- | --- | --- |
+| `agentsAnywhere.serverUrl` | Built-in backend offered on the login screen | Login offers only the self-hosted address field |
+| `agentsAnywhere.desktopDownloadUrl` | "Download desktop app" action in device setup | The action is not shown |
+| `agentsAnywhere.androidUpdateDownloadUrl` | In-app update checks against the deployment's APK | Update checks are skipped |
+
 ## 内置登录页视口回归
 
 内置浏览器直接加载 `app/src/main/assets/web-login-viewport.js`，对顶层页面及跳转后的
@@ -91,9 +102,11 @@ numerically. This also runs on launch with an existing login and when the saved
 server changes. Login screens and sessions without a saved server never check
 for updates; no default server is substituted. Signing out cancels pending
 checks and downloads and clears the visible update state.
-`AppConfig.UPDATE_DOWNLOAD_URL` is the fixed APK address,
-`https://www.agents-anywhere.com/api/download/android/latest`, which the official
-site redirects to the latest release APK.
+`AppConfig.UPDATE_DOWNLOAD_URL` is the APK address of the deployment, taken from
+`agentsAnywhere.androidUpdateDownloadUrl` in `gradle.properties` or
+`local.properties`. It is empty by default, and while it is empty the app does
+not check for updates at all — the update feed belongs to whoever deploys the
+build, and no vendor address is substituted.
 
 **Ignore this version** saves the target version per server in the private
 `app-updates` SharedPreferences file. The same version stays quiet on later

@@ -264,19 +264,23 @@ struct AccountSettingsSheet: View {
                         )
                     }
 
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        openURL(model.helpCenterURL)
-                    } label: {
-                        SettingsRow(
-                            title: HelpCenterCopy.title,
-                            symbol: "checkmark.circle.badge.questionmark",
-                            trailingSymbol: "arrow.up.right"
-                        )
-                        .contentShape(Rectangle())
+                    // Only offered when the configured server origin yields a Help Center URL.
+                    // This client has no built-in official Help Center fallback.
+                    if let helpCenterURL = model.helpCenterURL {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            openURL(helpCenterURL)
+                        } label: {
+                            SettingsRow(
+                                title: HelpCenterCopy.title,
+                                symbol: "checkmark.circle.badge.questionmark",
+                                trailingSymbol: "arrow.up.right"
+                            )
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityHint(HelpCenterCopy.openInBrowserHint)
+                        .accessibilityIdentifier("settings.helpCenter")
                     }
-                    .accessibilityHint(HelpCenterCopy.openInBrowserHint)
-                    .accessibilityIdentifier("settings.helpCenter")
 
                     NavigationLink(value: SettingsSubpageRoute.about) {
                         SettingsRow(

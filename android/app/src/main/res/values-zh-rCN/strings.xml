@@ -49,8 +49,8 @@
     <string name="auth_password_login">账号密码登录</string>
     <string name="auth_continue_qr">扫码登录</string>
     <string name="auth_host_choice_title">选择登录服务</string>
-    <string name="auth_official_service">登录Agents Anywhere Cloud</string>
-    <string name="auth_official_service_description">使用 Agents Anywhere 在线服务</string>
+    <string name="auth_official_service">登录已配置的服务</string>
+    <string name="auth_official_service_description">使用这个构建配置的服务地址</string>
     <string name="auth_self_host_service">连接到你自己的服务实例</string>
     <string name="auth_or">OR</string>
     <string name="auth_connect_server">连接服务器</string>
@@ -656,7 +656,7 @@
     <string name="update_download_failed">更新包下载失败，请重试。</string>
     <string name="update_up_to_date">当前已是最新版本。</string>
     <string name="update_check_failed">暂时无法检查更新。</string>
-    <string name="profile_official_service">官方服务</string>
+    <string name="profile_official_service">默认服务</string>
     <string name="profile_self_hosted">Self-host 服务</string>
     <string name="profile_sign_out">退出登录</string>
     <string name="profile_account_fallback">账号</string>

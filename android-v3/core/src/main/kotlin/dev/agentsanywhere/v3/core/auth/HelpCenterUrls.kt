@@ -5,26 +5,38 @@ import java.net.URI
 /**
  * Resolves the Help Center (`/help`) URL for the active Agents Anywhere backend.
  *
+ * This client is fully self-hosted and ships without any official domain: there is no vendor-hosted
+ * Help Center to fall back to. [DEFAULT_CLOUD_WEB_ORIGIN] is deliberately empty, and a deployment that
+ * really operates a shared cloud control plane may set it explicitly at build time.
+ *
  * Resolution priority:
  * 1. Explicit [webOrigin] advertised by the control server (when valid HTTP(S)).
  * 2. Active [serverUrl] normalized to its Web origin by stripping any trailing `/api/control`
  *    mount path and trailing slashes (preserving scheme, host, port, and any reverse-proxy prefix).
- * 3. Official cloud fallback (`https://v3.agents-anywhere.com/help`) when signed out or invalid.
+ * 3. Nothing configured: [resolveWebOrigin] / [resolveHelpUrl] return `null`, so callers hide the Help
+ *    entry instead of requesting a vendor address.
  */
 object HelpCenterUrls {
-    const val DEFAULT_CLOUD_WEB_ORIGIN = "https://v3.agents-anywhere.com"
-    const val DEFAULT_CLOUD_HELP_URL = "$DEFAULT_CLOUD_WEB_ORIGIN/help"
+    /**
+     * Empty by default: a self-hosted build has no built-in official origin. Set this explicitly if the
+     * deployment operates a shared cloud control plane whose Web app serves `/help`.
+     */
+    const val DEFAULT_CLOUD_WEB_ORIGIN = ""
+
     private const val CONTROL_API_SUFFIX = "/api/control"
     private const val HELP_PATH = "/help"
 
-    fun resolveWebOrigin(serverUrl: String?, webOrigin: String? = null): String {
+    /** Returns the Web origin for [serverUrl] / [webOrigin], or `null` when nothing valid is configured. */
+    fun resolveWebOrigin(serverUrl: String?, webOrigin: String? = null): String? {
         normalizeBaseUrl(webOrigin, stripControlSuffix = false)?.let { return it }
         normalizeBaseUrl(serverUrl, stripControlSuffix = true)?.let { return it }
-        return DEFAULT_CLOUD_WEB_ORIGIN
+        // Explicit build-time configuration only; empty by default, so there is no official fallback.
+        return normalizeBaseUrl(DEFAULT_CLOUD_WEB_ORIGIN, stripControlSuffix = false)
     }
 
-    fun resolveHelpUrl(serverUrl: String?, webOrigin: String? = null): String {
-        val base = resolveWebOrigin(serverUrl = serverUrl, webOrigin = webOrigin)
+    /** Returns the Help Center URL, or `null` when no origin is configured (no official fallback). */
+    fun resolveHelpUrl(serverUrl: String?, webOrigin: String? = null): String? {
+        val base = resolveWebOrigin(serverUrl = serverUrl, webOrigin = webOrigin) ?: return null
         return if (base.endsWith(HELP_PATH, ignoreCase = true)) base else "$base$HELP_PATH"
     }
 

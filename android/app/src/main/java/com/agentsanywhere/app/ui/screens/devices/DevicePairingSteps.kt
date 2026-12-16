@@ -115,14 +115,17 @@ internal fun DevicePairingStepActions(
     code: String,
     busy: Boolean,
     onStep: (DevicePairingStep) -> Unit,
-    onDownload: () -> Unit,
+    /** Null when the build has no download address to offer. */
+    onDownload: (() -> Unit)?,
     onComplete: () -> Unit,
     onCreate: () -> Unit,
     onClaim: () -> Unit,
 ) {
     when (step) {
         DevicePairingStep.DesktopInstall -> {
-            PairingActionButton(stringResource(R.string.device_pairing_download), onDownload, secondary = true, icon = Lucide.ExternalLink)
+            onDownload?.let {
+                PairingActionButton(stringResource(R.string.device_pairing_download), it, secondary = true, icon = Lucide.ExternalLink)
+            }
             PairingActionButton(stringResource(R.string.common_done), onComplete)
         }
         DevicePairingStep.CliConfirm -> {

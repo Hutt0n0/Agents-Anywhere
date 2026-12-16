@@ -218,8 +218,11 @@ final class AppModel {
     var serverURLText: String = UserDefaults.standard.string(forKey: "aa.v3.serverURL") ?? ""
     var serverWebOrigin: String? = UserDefaults.standard.string(forKey: "aa.v3.webOrigin")
 
-    /// Resolved Web Help Center URL (`/help`) for the connected backend (falls back to official cloud when signed out).
-    var helpCenterURL: URL {
+    /// Resolved Web Help Center URL (`/help`) for the connected backend.
+    ///
+    /// `nil` when no server origin is configured yet (signed out / empty server address). This client has
+    /// no built-in official origin, so UI must hide the Help entry instead of linking to a vendor site.
+    var helpCenterURL: URL? {
         HelpURLResolver.resolveHelpURL(webOrigin: serverWebOrigin, serverURL: serverURLText)
     }
 

@@ -6,13 +6,20 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val officialServerUrl = "https://web.agents-anywhere.com"
+// No vendor address ships with the build. A deployment fills these in through
+// gradle.properties or local.properties; an empty value turns the matching
+// feature off instead of falling back to an official site.
 val localSettings = Properties().apply {
     rootProject.file("local.properties").takeIf { it.isFile }?.inputStream()?.use { load(it) }
 }
-val debugServerUrl = providers.gradleProperty("agentsAnywhere.serverUrl")
-    .orElse(localSettings.getProperty("agentsAnywhere.serverUrl", officialServerUrl))
-    .get()
+
+fun deploymentSetting(name: String): String =
+    providers.gradleProperty(name).orElse(localSettings.getProperty(name, "")).get()
+
+val defaultServerUrl = deploymentSetting("agentsAnywhere.serverUrl")
+val debugServerUrl = defaultServerUrl
+val desktopDownloadUrl = deploymentSetting("agentsAnywhere.desktopDownloadUrl")
+val androidUpdateDownloadUrl = deploymentSetting("agentsAnywhere.androidUpdateDownloadUrl")
 
 fun String.asBuildConfigString(): String = "\"" + replace("\\", "\\\\")
     .replace("\"", "\\\"")
@@ -29,7 +36,9 @@ android {
         targetSdk = 36
         versionCode = 11
         versionName = "2.2.0"
-        buildConfigField("String", "OFFICIAL_SERVER_URL", officialServerUrl.asBuildConfigString())
+        buildConfigField("String", "OFFICIAL_SERVER_URL", defaultServerUrl.asBuildConfigString())
+        buildConfigField("String", "DESKTOP_DOWNLOAD_URL", desktopDownloadUrl.asBuildConfigString())
+        buildConfigField("String", "ANDROID_UPDATE_DOWNLOAD_URL", androidUpdateDownloadUrl.asBuildConfigString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         vectorDrawables {

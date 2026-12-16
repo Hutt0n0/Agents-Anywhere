@@ -30,6 +30,20 @@ It does not know sessions, runtimes, or UI state. The project defaults to
 `Domain` are declared `nonisolated`, so HTTP responses and socket frames decode
 off the main actor and arrive on it already typed. Keep new DTOs `nonisolated`.
 
+### Deployment addresses
+
+No vendor endpoint is compiled in. `Domain/LaunchConfiguration.swift` reads two
+optional keys from the built app's `Info.plist`, and a missing or empty value
+hides the matching entry instead of falling back to an official site:
+
+| Key | Effect when set | Effect when empty |
+| --- | --- | --- |
+| `AgentsAnywhereDefaultServerURL` | "Sign in to the configured service" button targets this server | Sign-in offers only the self-hosted address form |
+| `AgentsAnywhereDesktopDownloadURL` | The device-pairing sheet offers a desktop download action | The action is not shown |
+
+The shipped `Info.plist` sets both to empty, so a deployment fills in its own
+addresses when building.
+
 ## API
 
 `Agents Anywhere/API/V2` maps one method to one Server resource. Request and

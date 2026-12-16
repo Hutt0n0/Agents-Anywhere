@@ -8,7 +8,6 @@ import UIKit
 struct AddDeviceGuideSheet: View {
     @Bindable var model: AppModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.openURL) private var openURL
     @Environment(\.colorScheme) private var colorScheme
     @State private var shareLinkInput = ""
     @State private var shareLinkError: String?
@@ -126,11 +125,11 @@ struct AddDeviceGuideSheet: View {
                             .padding(12)
                             .background(AppTheme.cardFill(colorScheme), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         }
-                        AppGlassButton("获取桌面应用", systemImage: "arrow.up.right.square") {
-                            if let url = URL(string: "https://agents-anywhere.com") {
-                                openURL(url)
-                            }
-                        }
+                        // No external vendor link: download details come from whoever operates your server.
+                        Text("桌面应用的下载与安装方式由你的服务器运营方提供；安装后用上面的服务器地址登录即可。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     VStack(alignment: .leading, spacing: 10) {

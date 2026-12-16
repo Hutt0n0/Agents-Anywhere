@@ -226,9 +226,11 @@ fun AddDeviceScreen(
                     DevicePairingStepActions(
                         step = step, name = name, code = pairCode, busy = busy || waitingOnline, onStep = ::showStep,
                         onCreate = ::createCredential, onClaim = ::claimPairCode, onComplete = ::completeSetup,
-                        onDownload = {
-                            runCatching { uriHandler.openUri(AppConfig.DESKTOP_DOWNLOAD_URL) }
-                                .onFailure { showError(context.getString(R.string.device_pairing_open_download_failed)) }
+                        onDownload = AppConfig.DESKTOP_DOWNLOAD_URL.takeIf { it.isNotBlank() }?.let { url ->
+                            {
+                                runCatching { uriHandler.openUri(url) }
+                                    .onFailure { showError(context.getString(R.string.device_pairing_open_download_failed)) }
+                            }
                         },
                     )
                 }

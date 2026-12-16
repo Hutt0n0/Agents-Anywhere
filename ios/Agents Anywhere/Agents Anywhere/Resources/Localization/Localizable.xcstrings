@@ -3064,13 +3064,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Connect to Anywhere Cloud"
+            "value": "Connect to the configured service"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "连接到 Anywhere Cloud"
+            "value": "登录已配置的服务"
           }
         }
       }
@@ -13140,19 +13140,19 @@
       }
     },
     "下载桌面应用": {
-      "comment": "Opens the official website to download Agents Anywhere Desktop.",
+      "comment": "Opens the deployment's desktop download page.",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Download from official website"
+            "value": "Download desktop app"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "前往官网下载"
+            "value": "下载桌面应用"
           }
         }
       }

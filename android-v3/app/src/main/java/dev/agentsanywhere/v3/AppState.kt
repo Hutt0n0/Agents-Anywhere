@@ -467,7 +467,12 @@ class AppState(
         }
     }
 
-    fun resolveHelpCenterUrl(): String {
+    /**
+     * Help Center URL for the active server, or `null` when no origin is configured.
+     *
+     * Fully self-hosted: there is no official cloud fallback, so callers hide the Help entry when null.
+     */
+    fun resolveHelpCenterUrl(): String? {
         val signedIn = authState as? AuthState.SignedIn
         val activeWebOrigin = if (signedIn != null && probedWebOriginServerUrl == signedIn.serverUrl) {
             serverWebOrigin
@@ -4129,7 +4134,7 @@ class AppState(
         newConversationOpen = false
 
         val demoUser = UserView(id = "usr_demo", email = "t4wefan@gmail.com", displayName = "t4wefan")
-        authState = AuthState.SignedIn("https://v3.agents-anywhere.com/api/control", "cid_demo", demoUser)
+        authState = AuthState.SignedIn("https://aa.example.test/api/control", "cid_demo", demoUser)
         devicesLoaded = true
         devices = listOf(
             ListDevicesResponseDeviceRecord(

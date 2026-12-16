@@ -6,4 +6,8 @@
 DEVELOPMENT_TEAM =
 AA_BUNDLE_ID_PREFIX = dev.agentsanywhere.v3
 
+// Optional: the privacy policy shows a "支持渠道 / Support channel" link only when this is set to
+// an http(s) URL. Leave it empty for a self-hosted build (there is no built-in vendor link).
+AA_SUPPORT_URL =
+
 #include? "LocalSigning.xcconfig"

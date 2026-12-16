@@ -158,14 +158,18 @@ private fun HostChoiceScreen(
                 Spacer(Modifier.height(18.dp))
             }
             Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
-                LoginMethodButton(
-                    label = stringResource(
-                        if (state.openingOfficial) R.string.auth_opening_web_login else R.string.auth_official_service,
-                    ),
-                    primary = true,
-                    enabled = state.officialServiceAvailable && !state.isBusy,
-                    onClick = onOfficial,
-                )
+                // No built-in server address means there is no "default service"
+                // to sign in to; the self-hosted field below is the only way in.
+                if (state.officialServiceAvailable) {
+                    LoginMethodButton(
+                        label = stringResource(
+                            if (state.openingOfficial) R.string.auth_opening_web_login else R.string.auth_official_service,
+                        ),
+                        primary = true,
+                        enabled = !state.isBusy,
+                        onClick = onOfficial,
+                    )
+                }
                 if (!state.selfHostExpanded) {
                     LoginMethodButton(
                         label = stringResource(R.string.auth_self_host_service),

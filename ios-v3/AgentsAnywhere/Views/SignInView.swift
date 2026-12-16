@@ -4,7 +4,8 @@
 //       2. Secondary Liquid Glass button: "手动登录" (`link`) -> `ManualLoginView` sheet
 //       3. Bottom safe-area link: "隐私政策" -> `PrivacyPolicySheet`
 //   - Manual Login Sheet:
-//       - "连接 Anywhere Cloud" (`https://v3.agents-anywhere.com/api/control`) or "连接自托管服务器"
+//       - "连接自托管服务器"（完全自托管部署没有内置官方云地址；`ManualLoginView.cloudServer` 留空时
+//         "连接 Anywhere Cloud" 入口不展示，用户必须手填服务器地址）
 //       - Automatic `/api/control` path probing for bare single-domain origins
 //       - Pure OIDC servers (`auth_mode == "oidc"`): unified RFC 8628 `full`-tier browser authorization (`SFSafariViewController`)
 //       - Local / Hybrid servers (`auth_mode == "local"`): Login / Register `UnderlinedTextField` form + optional OAuth
@@ -194,23 +195,27 @@ struct SignInView: View {
             .navigationTitle("")
             .safeAreaInset(edge: .bottom) {
                 HStack(spacing: 14) {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        openURL(model.helpCenterURL)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(HelpCenterCopy.title)
-                            AppSymbol("arrow.up.right", size: 11)
+                    // Hide the Help entry when no server origin is configured: there is no built-in
+                    // official Help Center to fall back to.
+                    if let helpCenterURL = model.helpCenterURL {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            openURL(helpCenterURL)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(HelpCenterCopy.title)
+                                AppSymbol("arrow.up.right", size: 11)
+                            }
                         }
-                    }
-                    .frame(minHeight: 44)
-                    .buttonStyle(.plain)
-                    .accessibilityHint(HelpCenterCopy.openInBrowserHint)
-                    .accessibilityIdentifier("signin.helpCenter")
+                        .frame(minHeight: 44)
+                        .buttonStyle(.plain)
+                        .accessibilityHint(HelpCenterCopy.openInBrowserHint)
+                        .accessibilityIdentifier("signin.helpCenter")
 
-                    Text("·")
-                        .foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
+                        Text("·")
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
 
                     Button(PrivacyPolicyCopy.title) {
                         activeSheet = .privacy
@@ -280,7 +285,17 @@ struct ManualLoginView: View {
     @Bindable var model: AppModel
     var initialLaunch: InitialLaunch = .chooser
 
-    static let cloudServer = "https://v3.agents-anywhere.com/api/control"
+    /// Optional preconfigured cloud control-plane address.
+    ///
+    /// This app is fully self-hosted and ships without any official domain, so the default is empty:
+    /// the "连接 Anywhere Cloud" entry stays hidden and the address field is left blank for manual entry.
+    /// A deployment that really operates a shared cloud control plane can set this explicitly.
+    static let cloudServer = ""
+
+    /// `true` only when a deployment explicitly configured [`cloudServer`].
+    static var hasCloudServer: Bool {
+        !cloudServer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     @Environment(\.dismiss) private var dismiss
     @State private var path: [ManualLoginRoute] = []
@@ -357,7 +372,10 @@ struct ManualLoginView: View {
             case .chooser:
                 break
             case .connectCloud:
-                startProbe(rawServer: Self.cloudServer, isCloud: true)
+                // No built-in official cloud address: fall through to the manual address entry instead.
+                if Self.hasCloudServer {
+                    startProbe(rawServer: Self.cloudServer, isCloud: true)
+                }
             case .selfHosted:
                 break
             }
@@ -380,40 +398,17 @@ struct ManualLoginView: View {
     private var rootStepView: some View {
         switch initialLaunch {
         case .chooser:
-            AuthScreen(title: "手动登录", onCancel: close) {
-                VStack(spacing: 16) {
-                    AppGlassButton(
-                        "连接 Anywhere Cloud",
-                        systemImage: "cloud",
-                        style: .prominent,
-                        isLoading: isProbing && path.isEmpty,
-                        disabled: isProbing
-                    ) {
-                        startProbe(rawServer: Self.cloudServer, isCloud: true)
-                    }
-
-                    AppGlassButton(
-                        "连接自托管服务器",
-                        systemImage: "server.rack",
-                        disabled: isProbing
-                    ) {
-                        path.append(.selfHosted)
-                    }
-
-                    if isProbing && path.isEmpty {
-                        Button("取消连接") { cancelProbe() }
-                            .font(.subheadline)
-                    }
-                }
-                .frame(maxWidth: 520)
-                .frame(maxWidth: .infinity)
-            }
+            chooserStepView
 
         case .selfHosted:
             selfHostedAddressView
 
         case .connectCloud:
-            if let ready = cloudRootStarted {
+            if !Self.hasCloudServer {
+                // No official cloud address is configured: never probe a vendor host, ask for the
+                // address explicitly instead (graceful degradation, no crash, no quiet fallback).
+                selfHostedAddressView
+            } else if let ready = cloudRootStarted {
                 DeviceFlowBrowserStepView(
                     model: model,
                     serverURL: ready.serverURL,
@@ -426,7 +421,7 @@ struct ManualLoginView: View {
                 )
             } else {
                 AuthScreen(
-                    title: "连接 Anywhere Cloud",
+                    title: "连接云端控制面",
                     subtitle: "正在向云端控制面申请安全登录会话…",
                     onCancel: close
                 ) {
@@ -458,6 +453,40 @@ struct ManualLoginView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var chooserStepView: some View {
+        AuthScreen(title: "手动登录", onCancel: close) {
+            VStack(spacing: 16) {
+                if Self.hasCloudServer {
+                    AppGlassButton(
+                        "连接 Anywhere Cloud",
+                        systemImage: "cloud",
+                        style: .prominent,
+                        isLoading: isProbing && path.isEmpty,
+                        disabled: isProbing
+                    ) {
+                        startProbe(rawServer: Self.cloudServer, isCloud: true)
+                    }
+                }
+
+                AppGlassButton(
+                    "连接自托管服务器",
+                    systemImage: "server.rack",
+                    style: Self.hasCloudServer ? .regular : .prominent,
+                    disabled: isProbing
+                ) {
+                    path.append(.selfHosted)
+                }
+
+                if isProbing && path.isEmpty {
+                    Button("取消连接") { cancelProbe() }
+                        .font(.subheadline)
+                }
+            }
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
         }
     }
 

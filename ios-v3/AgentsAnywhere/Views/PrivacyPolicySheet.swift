@@ -53,8 +53,10 @@ struct PrivacyPolicyContent: View {
 
             Section(PrivacyPolicyCopy.contactTitle) {
                 paragraph(PrivacyPolicyCopy.contactBody)
-                if let url = URL(string: "https://github.com/anywhere-labs/Agents-Anywhere") {
-                    Link(destination: url) {
+                // Only shown when the deployment configured a support URL; this app ships with no
+                // built-in vendor repository link (fully self-hosted build).
+                if let supportURL = PrivacyPolicyCopy.supportURL {
+                    Link(destination: supportURL) {
                         Label(PrivacyPolicyCopy.projectSupport, appSymbol: "arrow.up.right")
                     }
                 }
@@ -152,11 +154,29 @@ enum PrivacyPolicyCopy {
 
     static var contactBody: String {
         isEnglish
-            ? "For questions about the client's handling of information, use the project's support channels. For access to, correction or deletion of information held by a server or model service, contact its operator. Policy updates will be reflected in the date above."
-            : "如对客户端的信息处理有疑问，可以通过项目支持渠道联系我们。如需访问、更正或删除服务器、模型服务保存的信息，请联系其运营者。政策更新时会同步修改上方日期。"
+            ? "For questions about the client's handling of information, use the support channel provided by whoever operates your server. For access to, correction or deletion of information held by a server or model service, contact its operator. Policy updates will be reflected in the date above."
+            : "如对客户端的信息处理有疑问，可以联系服务器运营方提供的支持渠道。如需访问、更正或删除服务器、模型服务保存的信息，请联系其运营者。政策更新时会同步修改上方日期。"
     }
 
     static var projectSupport: String {
-        isEnglish ? "Project support" : "项目支持"
+        isEnglish ? "Support channel" : "支持渠道"
+    }
+
+    /// Deployment-configured support link (Info.plist key `AASupportURL`, fed by the `AA_SUPPORT_URL`
+    /// build setting). Deployers of a self-hosted build can point this at their own support page.
+    /// There is intentionally no built-in vendor repository URL: when unset (the default), no link is shown.
+    static var supportURL: URL? {
+        guard let raw = Bundle.main.object(forInfoDictionaryKey: "AASupportURL") as? String else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("$(") else { return nil }
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty
+        else {
+            return nil
+        }
+        return url
     }
 }

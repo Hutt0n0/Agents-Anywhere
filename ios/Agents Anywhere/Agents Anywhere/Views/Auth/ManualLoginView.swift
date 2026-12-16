@@ -12,7 +12,9 @@ struct ManualLoginView: View {
     @State private var alertMessage: String?
     @State private var alertTitle = String(localized: "Sign In Failed")
 
-    static let cloudServer = "https://web.agents-anywhere.com"
+    /// Deployment-supplied default server. Empty means this build ships no
+    /// service address, so only the self-hosted form is offered.
+    static var cloudServer: String { LaunchConfiguration.defaultServerURL }
 
     var onDashboardRequested: () -> Void = {}
 
@@ -20,13 +22,15 @@ struct ManualLoginView: View {
         NavigationStack(path: $path) {
             AuthScreen(title: String(localized: "Manual Login"), onCancel: close) {
                 VStack(spacing: 16) {
-                    AuthPrimaryButton(
-                        title: String(localized: "Connect to Anywhere Cloud"),
-                        systemImage: "cloud",
-                        isLoading: isSigningIn,
-                        disabled: isSigningIn,
-                    ) {
-                        startSignIn(server: Self.cloudServer)
+                    if !Self.cloudServer.isEmpty {
+                        AuthPrimaryButton(
+                            title: String(localized: "Connect to Anywhere Cloud"),
+                            systemImage: "cloud",
+                            isLoading: isSigningIn,
+                            disabled: isSigningIn,
+                        ) {
+                            startSignIn(server: Self.cloudServer)
+                        }
                     }
 
                     AuthGlassButton(String(localized: "Connect to your self-hosted instance"), systemImage: "server.rack") {

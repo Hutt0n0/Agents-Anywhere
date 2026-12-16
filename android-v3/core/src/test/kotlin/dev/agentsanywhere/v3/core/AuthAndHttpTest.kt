@@ -235,19 +235,19 @@ class AuthAndHttpTest {
     @Test
     fun avatarUrlResolutionSupportsAbsoluteAndRelativeAndRejectsUnsafeSchemes() {
         val u1 = UserView(id = "u1", avatar = "https://cdn.example.com/a.png", avatarUrl = "https://old.example.com/b.png")
-        assertEquals("https://cdn.example.com/a.png", u1.resolvedAvatarUrl("https://v3.agents-anywhere.com/api/control"))
+        assertEquals("https://cdn.example.com/a.png", u1.resolvedAvatarUrl("https://aa.example.test/api/control"))
 
         val u2 = UserView(id = "u2", avatar = null, avatarUrl = "/static/avatars/u2.webp")
         assertEquals(
-            "https://v3.agents-anywhere.com/static/avatars/u2.webp",
-            u2.resolvedAvatarUrl("https://v3.agents-anywhere.com/api/control"),
+            "https://aa.example.test/static/avatars/u2.webp",
+            u2.resolvedAvatarUrl("https://aa.example.test/api/control"),
         )
 
-        assertNull(resolveUserAvatarUrl("javascript:alert(1)", "https://v3.agents-anywhere.com"))
-        assertNull(resolveUserAvatarUrl("file:///etc/passwd", "https://v3.agents-anywhere.com"))
-        assertNull(resolveUserAvatarUrl("data:image/png;base64,abc", "https://v3.agents-anywhere.com"))
-        assertNull(resolveUserAvatarUrl("//evil.example/a.png", "https://v3.agents-anywhere.com"))
-        assertNull(resolveUserAvatarUrl("   ", "https://v3.agents-anywhere.com"))
+        assertNull(resolveUserAvatarUrl("javascript:alert(1)", "https://aa.example.test"))
+        assertNull(resolveUserAvatarUrl("file:///etc/passwd", "https://aa.example.test"))
+        assertNull(resolveUserAvatarUrl("data:image/png;base64,abc", "https://aa.example.test"))
+        assertNull(resolveUserAvatarUrl("//evil.example/a.png", "https://aa.example.test"))
+        assertNull(resolveUserAvatarUrl("   ", "https://aa.example.test"))
     }
 
     @Test
@@ -295,19 +295,20 @@ class AuthAndHttpTest {
     }
 
     @Test
-    fun helpCenterUrlResolutionStripsControlSuffixPrefersWebOriginAndFallsBackToCloud() {
-        // Official cloud with /api/control (and trailing slashes / uppercase) must NEVER become /api/control/help
+    fun helpCenterUrlResolutionStripsControlSuffixAndPrefersWebOrigin() {
+        // A configured server address with /api/control (and trailing slashes / uppercase) must NEVER
+        // become /api/control/help
         assertEquals(
-            "https://v3.agents-anywhere.com/help",
-            HelpCenterUrls.resolveHelpUrl("https://v3.agents-anywhere.com/api/control"),
+            "https://aa.example.test/help",
+            HelpCenterUrls.resolveHelpUrl("https://aa.example.test/api/control"),
         )
         assertEquals(
-            "https://v3.agents-anywhere.com/help",
-            HelpCenterUrls.resolveHelpUrl("https://v3.agents-anywhere.com/api/control///"),
+            "https://aa.example.test/help",
+            HelpCenterUrls.resolveHelpUrl("https://aa.example.test/api/control///"),
         )
         assertEquals(
-            "https://v3.agents-anywhere.com/help",
-            HelpCenterUrls.resolveHelpUrl("HTTPS://V3.Agents-Anywhere.com/API/CONTROL/"),
+            "https://aa.example.test/help",
+            HelpCenterUrls.resolveHelpUrl("HTTPS://AA.Example.Test/API/CONTROL/"),
         )
 
         // Self-hosted: bare domain, trailing slash, custom port, IPv4/IPv6, reverse-proxy prefix, query/fragment
@@ -353,14 +354,18 @@ class AuthAndHttpTest {
             ),
         )
 
-        // Signed-out, blank, or unsafe URLs fall back to official cloud Help Center
-        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl(null))
-        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl(""))
-        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("   "))
-        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("javascript:alert(1)"))
-        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("file:///etc/passwd"))
-        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("//evil.example/api/control"))
-        assertEquals(HelpCenterUrls.DEFAULT_CLOUD_HELP_URL, HelpCenterUrls.resolveHelpUrl("not a valid url"))
+        // Fully self-hosted: signed-out, blank, or unsafe URLs resolve to null (NO official cloud
+        // fallback). Callers hide the Help entry instead of requesting a vendor-hosted page.
+        assertEquals("", HelpCenterUrls.DEFAULT_CLOUD_WEB_ORIGIN)
+        assertNull(HelpCenterUrls.resolveHelpUrl(null))
+        assertNull(HelpCenterUrls.resolveHelpUrl(""))
+        assertNull(HelpCenterUrls.resolveHelpUrl("   "))
+        assertNull(HelpCenterUrls.resolveHelpUrl("javascript:alert(1)"))
+        assertNull(HelpCenterUrls.resolveHelpUrl("file:///etc/passwd"))
+        assertNull(HelpCenterUrls.resolveHelpUrl("//evil.example/api/control"))
+        assertNull(HelpCenterUrls.resolveHelpUrl("not a valid url"))
+        assertNull(HelpCenterUrls.resolveWebOrigin(null))
+        assertNull(HelpCenterUrls.resolveWebOrigin(""))
 
         // AuthConfigResponse decodes optional web_origin cleanly (and defaults null when absent)
         val withOrigin = AAJson.decodeFromString(

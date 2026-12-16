@@ -9,6 +9,9 @@ data class AndroidAppRelease(
 
 class AppUpdatesApi(private val client: ApiClient = ApiClient()) {
     fun check(serverUrl: String, currentVersionName: String): AndroidAppRelease? {
+        // Without a deployment-configured APK address there is nowhere to
+        // update from, so no update is offered at all.
+        if (AppConfig.UPDATE_DOWNLOAD_URL.isBlank()) return null
         val payload = client.getJson(
             serverUrl = serverUrl,
             path = "/health",

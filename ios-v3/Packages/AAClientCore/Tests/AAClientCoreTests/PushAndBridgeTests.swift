@@ -296,7 +296,7 @@ func mobileLoginAndAuthContractDecoding() throws {
     {
       "type": "agents-anywhere.mobile-login",
       "version": 3,
-      "serverUrl": "https://v3.agents-anywhere.com/api/control",
+      "serverUrl": "https://aa.example.test/api/control",
       "userId": "usr_42",
       "userLabel": "Alice · alice@example.com",
       "loginToken": "aaml_0123456789abcdef0123456789abcdef",
@@ -305,7 +305,7 @@ func mobileLoginAndAuthContractDecoding() throws {
     """.utf8)
     let decodedV3 = try JSONDecoder().decode(MobileLoginPayload.self, from: v3QR)
     #expect(decodedV3.isSupportedMobileLoginCode)
-    #expect(decodedV3.serverURL == "https://v3.agents-anywhere.com/api/control")
+    #expect(decodedV3.serverURL == "https://aa.example.test/api/control")
     #expect(decodedV3.userID == "usr_42")
     #expect(decodedV3.userLabel == "Alice · alice@example.com")
 
@@ -331,7 +331,7 @@ func mobileLoginAndAuthContractDecoding() throws {
       "oauth_enabled": true,
       "oauth_provider_label": "Anywhere Account",
       "oidc": {
-        "issuer": "https://account.agents-anywhere.com",
+        "issuer": "https://account.aa.example.test",
         "client_id": "aa-v3",
         "scopes": "openid profile email"
       },
