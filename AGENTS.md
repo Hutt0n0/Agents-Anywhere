@@ -17,7 +17,7 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 | `android/` | Android 客户端，见 `android/ARCHITECTURE.md` | Kotlin、Gradle、JDK 17 |
 | `ios/` | iOS / iPadOS 客户端，见 `ios/ARCHITECTURE.md` | Swift、Xcode |
 | `dsh-bridge-next/` | **当前** DSH 插件（npm 包，也随 DSH Desktop 分发） | TypeScript、Yarn |
-| `connector-v3/` | **v3 重写**的 Connector：MeshCall 服务、本机配对（SAS）、`serve --rpc` 与 CLI；契约由代码生成，见 [v3 架构提案](docs/v3/next-architecture-proposal.md)；接手 v3 工作先读[接手指南](docs/v3/agent-handoff.md) | TypeScript、Yarn、Node ≥ 22.5 |
+| `connector-v3/` | **v3 重写**的 Connector：MeshCall 服务、本机配对（SAS）、`serve --rpc` 与 CLI；契约由代码生成，接手 v3 工作先读 [v3 架构提案](docs/v3/next-architecture-proposal.md) 与 [v3 发布与 CI 指南](docs/v3/release-cicd.md) | TypeScript、Yarn、Node ≥ 22.5 |
 | `server-v3/` | v3 控制面服务端：账号/OIDC、设备路由发票、云盘、APNs/JPush 推送与灵动岛更新；契约在 `server-v3/generated/` | Python 3.12、FastAPI、PostgreSQL、Redis、Alembic、uv |
 | `web-v3/` | v3 Web 客户端，同时是 Desktop v3 与移动端 `out-mobile` 的静态导出源 | Next.js、TypeScript、Yarn |
 | `desktop-v3/` | v3 桌面客户端，托管或接入本机 `connector-v3` | Electron、TypeScript、Yarn |
@@ -33,7 +33,7 @@ Agents Anywhere 是一个跨设备的 Agent 工作台。工作设备上的 **Con
 
 - `desktop-next/`、`dsh-bridge/`：已分别被 `desktop-workbench/`、`dsh-bridge-next/` 取代，除非任务明确要求，否则不要修改。
 - `_deprecated/`、`_reference/`，以及各子项目内同名目录：历史代码或参考实现，不参与构建，不要从中导入。
-- 旧 v3 实现（`_deprecated/` 下的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`contracts/aa-v3/1.0/`、`docker/v3/` 与 `scripts/v3-*`）：2026-11-26 起停用，v3 按 [docs/v3/next-architecture-proposal.md](docs/v3/next-architecture-proposal.md) 干净重写。新实现已回到根目录的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`ios-v3/`、`android-v3/`。要复用 `_deprecated/` 里的某个模块时，把它移回新项目并按新架构改写，不要从 `_deprecated/` 导入或在原处修改。
+- 旧 v3 实现（`_deprecated/` 下的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`docker/v3/`、`contracts/aa-v3/1.0/` 旧契约与 `scripts/v3-*`）：2026-11-26 起停用，v3 按 [docs/v3/next-architecture-proposal.md](docs/v3/next-architecture-proposal.md) 干净重写。新实现已回到根目录的 `connector-v3/`、`server-v3/`、`web-v3/`、`desktop-v3/`、`ios-v3/`、`android-v3/`。要复用 `_deprecated/` 里的某个模块时，把它移回新项目并按新架构改写，不要从 `_deprecated/` 导入或在原处修改。**注意区分**：停用的只有 `_deprecated/` 下的旧副本与旧契约（`_deprecated/contracts/aa-v3/1.0/`）；根目录的 `docker/v3/` 是**现役**自托管部署栈（见 [docker/v3/README.md](docker/v3/README.md)），不要按停用处理。
 - `docs/` 中名字带 proposal、plan、target、gap 的文档，以及 `docs/migrations/`：描述设计或某个时间点的状态，使用前要和源码、契约核对。
 
 ## 开发与验证

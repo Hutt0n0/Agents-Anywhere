@@ -6,7 +6,7 @@
 | --- | --- |
 | 安装客户端、登录、连接设备 | [安装与首次使用](getting-started.md) |
 | 查看每个版本改了什么 | [更新日志](../CHANGELOG.md) |
-| 查看版本发布说明与接口变化 | **v3 预发布**：[3.0.0-alpha.1 发布说明](releases/3.0.0-alpha.1.md)（架构重写）；**v2 稳定线**：[2.2.0](releases/2.2.0.md)、[2.1.0](releases/2.1.0.md)、[2.0.3](releases/2.0.3.md)、[2.0.0](releases/2.0.0.md) |
+| 查看版本发布说明与接口变化 | **v3 主线**：[3.0.0-beta.7 发布说明](releases/3.0.0-beta.7.md)（`3.0.0-beta` 系列，架构重写）；**v2 稳定线**：[2.2.0](releases/2.2.0.md)、[2.1.0](releases/2.1.0.md)、[2.0.3](releases/2.0.3.md)、[2.0.0](releases/2.0.0.md) |
 | 部署自己的服务 | [Docker](../docker/README.md)、[Server](../server/README.md) |
 | 升级已有部署或从 v1 迁移 | [升级指南](upgrading.md) |
 | 版本号含义与发版规则 | [版本号规则](versioning.md) |
@@ -24,6 +24,6 @@
 | 长会话流式更新卡顿 | [客户端优化方案与验证](performance/streaming-timeline-83.md) |
 | Runtime 和本机协议 | [Runtime protocol](runtime-protocol/README.md)、[Timeline 工具身份](runtime-protocol/timeline-identity.md)、[本机协议](../contracts/local-machine/2.0/README.md)、[Codex IPC 接管](codex-ipc-takeover.md) |
 
-当前开发版本为 2.2，开发主线为 `main`。API 路径使用 `/api/v2`，数据库修订号独立管理，版本号含义见[版本号规则](versioning.md)。已发布安装包的功能范围见发布说明。
+当前开发主线是 v3（`3.0.0-beta` 系列），开发分支为 `main`，最新预发布是 [3.0.0-beta.7](releases/3.0.0-beta.7.md)；v2（`2.2.x`）是仍在维护的稳定线。v3 的公开 API 路径为 `/api/control`（Caddy 把 `/api/control/*` 反代到 `server-v3`），v2 使用 `/api/v2`。数据库修订号独立管理，版本号含义见[版本号规则](versioning.md)。已发布安装包的功能范围见发布说明。
 
 `docs/migrations/main-to-v2/` 保留早期迁移设计与历史基线。其旧版本号、移动端完成度和 Redis 策略不能替代当前升级指南。带 proposal、plan、target、gap 的文档描述设计或特定时间点的差距，使用前应与源码和契约核对。

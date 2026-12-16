@@ -10,7 +10,7 @@ Agents Anywhere v3 提供统一的 **MCP（Model Context Protocol）** 编排接
 
 ### 方式一：云端 MCP（跨设备，OAuth 2.1 + PKCE）
 
-- **Streamable HTTP 端点**：`https://<你的域名>/mcp`（例如 `https://v3.agents-anywhere.com/mcp`）
+- **Streamable HTTP 端点**：`https://<你的域名>/mcp`
 - **自动发现**：支持 RFC 9728（`/.well-known/oauth-protected-resource`）、RFC 8414（`/.well-known/oauth-authorization-server`）与动态客户端注册（`POST /oauth/register`）
 - **内置挂载**：在 Web / Desktop 的 **设置 › Orches** 中可一键挂载云端 `/mcp` 并选择授权设备与权限范围。
 - **权限范围（Scopes）**（保持极简，仅需在设备本地开启「允许云端外部工具」或运行 `aa-connector mcp cloud on` 即可使用）：

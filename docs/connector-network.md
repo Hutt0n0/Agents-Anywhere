@@ -35,7 +35,7 @@ Connector 连接服务器时有三类连接：接口请求（认证、上传会�
 Connector 启动和路径变化时会写一行日志，`source` 说明路径是由哪项设置决定的：
 
 ```text
-connector egress server=https://web.agents-anywhere.com proxy=http://127.0.0.1:7890 source=system-proxy
+connector egress server=https://<你的服务地址> proxy=http://127.0.0.1:7890 source=system-proxy
 ```
 
 | source | 含义 |

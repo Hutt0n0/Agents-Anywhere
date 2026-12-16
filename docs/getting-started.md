@@ -18,7 +18,7 @@
 - **Windows：** 安装 x64 桌面客户端。
 - **Android：** 安装 APK。
 - **iOS / iPadOS：** 在 [App Store](https://apps.apple.com/cn/app/agents-anywhere/id6787125178) 下载安装；也可以通过 [TestFlight](https://testflight.apple.com/join/GKGaut99) 安装测试版，以邀请页的可用状态为准。
-- **Web：** 打开 [web.agents-anywhere.com](https://web.agents-anywhere.com)。
+- **Web：** 打开你自托管部署的 Web 地址（默认由部署方在 `NEXT_PUBLIC_AA_CLOUD_URL` 中指定）。
 
 在工作设备上使用桌面客户端，或按 [Connector CLI 说明](../connector/README.md#run)接入无图形界面的机器。使用 DSH 时，也可以在 DSH 中安装 Agents Anywhere 插件，直接从 DSH 连接本机，步骤见 [DSH 插件说明](../dsh-bridge-next/README.md)。手机、平板和 Web 用于访问已连接的工作设备。
 
@@ -75,7 +75,7 @@
 客户端未能确认该地址提供可用的服务。先检查填写的服务根地址，再检查服务的健康状态：
 
 ```bash
-curl -i https://web.agents-anywhere.com/api/v2/health
+curl -i https://<你的服务地址>/api/v2/health
 ```
 
 自托管时，将域名替换为自己的服务地址。正常响应应为 HTTP 200，内容类型为 JSON，并包含 `"status": "ok"`。
