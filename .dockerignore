@@ -1,5 +1,21 @@
 .git
 **/.DS_Store
+# Secrets must never enter a build context. The Web image is built with the repository root
+# as its context, so an ignored `.gitignore` is not enough — Docker has no such inheritance.
+.env
+.env.*
+**/.env
+**/.env.*
+docker/v3/.env
+# Keep the shareable template (it contains no real values, only placeholders).
+!**/.env.example
+**/*.pem
+**/*.key
+**/*.p12
+**/*.jks
+**/*.keystore
+# Local agent/dev scratch space (caches, logs, screenshots, temporary env files).
+.local-dev/
 **/__pycache__/
 **/*.py[cod]
 **/.pytest_cache/

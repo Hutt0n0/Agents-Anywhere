@@ -7,13 +7,27 @@
 #   https://*.{$AA_PREVIEW_DOMAIN}       -> Optional Port Previews gateway (`--profile previews`)
 {
 	on_demand_tls {
-		# Set AA_PREVIEW_TLS_ASK_SECRET in .env and append `?secret={$AA_PREVIEW_TLS_ASK_SECRET}` if
-		# control:8080 is reachable outside the private Docker network.
-		ask http://control:8080/internal/previews/tls-ask
+		# server-v3 requires the shared secret on /internal/previews/tls-ask and fails closed
+		# (403) without it, so the ask URL has to carry it. Caddy parses this URL and appends
+		# `domain=<host>` itself, so `?secret=…` survives intact. Empty secret => no certs.
+		ask "http://control:8080/internal/previews/tls-ask?secret={$AA_PREVIEW_TLS_ASK_SECRET}"
 	}
 }
 
 {$AA_DOMAIN} {
+	# Security response headers for every response on the primary domain (the S3 branch below
+	# only adds its own sandbox CSP/CORS on top). Before this, only S3 objects carried any of
+	# them: no HSTS meant an SSL-stripping downgrade was possible, and no X-Frame-Options
+	# meant any site could iframe the workbench and clickjack device/approval actions.
+	# X-Frame-Options DENY is deliberate on the main domain; preview subdomains are a separate
+	# site block (they MUST stay frameable — the workbench embeds them in an iframe).
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+	}
+
 	# Never expose internal control-plane endpoints (frps plugin, preview check, tls-ask) publicly.
 	handle /api/control/internal/* {
 		respond 404
@@ -21,10 +35,20 @@
 	handle /internal/* {
 		respond 404
 	}
+	# Readiness probes expose per-backend health: container healthchecks and Caddy's
+	# `health_uri` reach /readyz inside the private network, the public domain must not.
+	handle /readyz {
+		respond 404
+	}
 
 	# Control plane HTTP + SSE + MCP API under /api/control/*
 	handle_path /api/control/* {
 		encode zstd gzip
+		# Cap request bodies: cloud-drive uploads go straight to S3 (see the bucket branch
+		# below, 2GB), so the control plane never needs more than JSON/attachment-sized bodies.
+		request_body {
+			max_size 8MB
+		}
 		reverse_proxy control:8080 {
 			flush_interval -1
 		}
@@ -42,11 +66,15 @@
 		reverse_proxy control:8080
 	}
 	handle /mcp {
+		request_body {
+			max_size 8MB
+		}
 		reverse_proxy control:8080 {
 			flush_interval -1
 		}
 	}
-	@health path /healthz /readyz
+	# Only /healthz stays public (clients use it as a connectivity probe / Desktop update feed).
+	@health path /healthz
 	handle @health {
 		reverse_proxy control:8080
 	}
@@ -96,7 +124,7 @@
 }
 
 # Optional Port Previews gateway (`--profile previews`, spec §5).
-# Set AA_PREVIEW_DOMAIN=preview.v3.agents-anywhere.com (or a separate registrable domain) with a
+# Set AA_PREVIEW_DOMAIN=preview.aa.example.test (or a separate registrable domain) with a
 # wildcard DNS A record pointing to this host; Caddy mints per-preview HTTPS certs via on_demand_tls.
 https:// {
 	tls {

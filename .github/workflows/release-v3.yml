@@ -14,6 +14,17 @@ name: Release v3
 #      publish, or npm Trusted Publishing OIDC with `--provenance`; skips gracefully if unconfigured).
 #   5. GitHub Release attaching all installers, Android APK/AAB, electron-updater yml/blockmaps,
 #      SHA256SUMS.txt, and the packed npm tarball.
+#
+# Self-hosted / self-updating deployments own every distribution address below:
+#   - Docker images: the GHCR namespace is `github.repository_owner` (nothing hardcoded), so a fork
+#     publishes to ghcr.io/<your-owner>/aa-*; point your own server's compose files at that namespace.
+#   - npm package: the published name is staged by connector-v3/scripts/pack-npm.mjs
+#     (`@agents-anywhere/connector` upstream). Republish under your own scope/registry if you do not
+#     want the upstream namespace, and override the Release note command via the
+#     `AA_NPM_PACKAGE_NAME` repository variable.
+#   - Release URLs / Desktop update feed: produced by the GitHub Release of the repository running
+#     this workflow; point `AA_DESKTOP_UPDATE_FEED_URL` / `AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL`
+#     (or the `/healthz` `AA_DESKTOP_*` announcement fields) at your own host.
 
 on:
   push:
@@ -76,7 +87,7 @@ jobs:
       do_release: ${{ steps.plan.outputs.do_release }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Check cross-component v3 version consistency
         shell: bash
         run: node scripts/bump-v3-version.mjs --check
@@ -218,10 +229,10 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Go (for native Orches CLI binary)
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -268,7 +279,7 @@ jobs:
         run: node scripts/dist-desktop.mjs linux "${{ matrix.arch_flag }}"
 
       - name: Upload Desktop release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.artifact }}
           path: |
@@ -292,16 +303,16 @@ jobs:
       NEXT_TELEMETRY_DISABLED: "1"
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Set up Gradle (dependency & build cache)
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4
         with:
           cache-read-only: false
 
@@ -418,7 +429,7 @@ jobs:
         run: rm -f "${RUNNER_TEMP}/release.jks"
 
       - name: Upload Android release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: android-release
           path: |
@@ -480,7 +491,7 @@ jobs:
             os: ubuntu-24.04-arm
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Compute lowercase GHCR image name
         id: meta
@@ -490,11 +501,11 @@ jobs:
           echo "repo=ghcr.io/${owner}/${{ matrix.image }}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GHCR
         if: needs.prepare.outputs.do_publish_docker == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -502,7 +513,7 @@ jobs:
 
       - name: Build image (push by digest when publishing)
         id: build
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.file }}
@@ -526,7 +537,7 @@ jobs:
 
       - name: Upload pushed digest artifact
         if: needs.prepare.outputs.do_publish_docker == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: docker-digest-${{ matrix.image }}-${{ matrix.arch }}
           path: /tmp/digests/*
@@ -548,17 +559,17 @@ jobs:
         image: [aa-control, aa-web, aa-router]
     steps:
       - name: Download per-arch digests
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: docker-digest-${{ matrix.image }}-*
           path: /tmp/digests
           merge-multiple: true
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -619,10 +630,10 @@ jobs:
         working-directory: connector-v3
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Go (for native Orches CLI binary)
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -640,7 +651,7 @@ jobs:
         run: corepack yarn pack:npm --skip-build --smoke
 
       - name: Upload packed npm tarball
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: npm-connector
           path: |
@@ -661,7 +672,7 @@ jobs:
       id-token: write
     steps:
       - name: Set up Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
           package-manager-cache: false
@@ -670,7 +681,7 @@ jobs:
         run: npm install -g npm@latest
 
       - name: Download verified npm tarball
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: npm-connector
           path: ${{ runner.temp }}/npm-connector
@@ -749,11 +760,11 @@ jobs:
       contents: write
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Download Desktop artifacts
         if: needs.desktop.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: desktop-*
           path: release-assets
@@ -761,14 +772,14 @@ jobs:
 
       - name: Download Android artifacts
         if: needs.android.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: android-release
           path: release-assets
 
       - name: Download npm tarball
         if: needs.npm-pack.result == 'success'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: npm-connector
           path: /tmp/npm-asset
@@ -799,6 +810,9 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
           NPM_DIST_TAG: ${{ needs.prepare.outputs.npm_dist_tag }}
+          # Deployer-owned: set the `AA_NPM_PACKAGE_NAME` repository variable if you republish the
+          # Connector CLI under your own npm scope/registry.
+          AA_NPM_PACKAGE_NAME: ${{ vars.AA_NPM_PACKAGE_NAME || '@agents-anywhere/connector' }}
         run: |
           set -euo pipefail
           owner="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
@@ -806,7 +820,7 @@ jobs:
           node - "$notes_file" "$owner" <<'NODE'
           const fs = require("node:fs");
           const [outFile, owner] = process.argv.slice(2);
-          const { TAG, VERSION, NPM_DIST_TAG } = process.env;
+          const { TAG, VERSION, NPM_DIST_TAG, AA_NPM_PACKAGE_NAME } = process.env;
           const body = [
             `## Agents Anywhere ${TAG}`,
             "",
@@ -818,7 +832,7 @@ jobs:
             "",
             "### Connector & Orches CLI (`aa-connector` / `orches`)",
             "```bash",
-            `npm install -g @agents-anywhere/connector@${NPM_DIST_TAG}`,
+            `npm install -g ${AA_NPM_PACKAGE_NAME}@${NPM_DIST_TAG}`,
             "```",
             "*(Offline `.tgz` package is also attached in release assets.)*",
             "",

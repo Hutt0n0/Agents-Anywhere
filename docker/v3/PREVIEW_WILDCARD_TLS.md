@@ -28,7 +28,7 @@
 1. **配置 DNS 泛解析**：
    在火山引擎 DNS 控制台为你的预览域名添加泛解析 A 记录：
    - 记录类型：`A`
-   - 主机记录：`*.preview`（对应 `AA_PREVIEW_DOMAIN=preview.v3.agents-anywhere.com`）
+   - 主机记录：`*.preview`（对应 `AA_PREVIEW_DOMAIN=preview.aa.example.test`）
    - 记录值：你的服务器公网 IP
 
 2. **创建最小权限火山引擎 IAM 子账号**：
@@ -37,8 +37,8 @@
 3. **填写 `docker/v3/.env`**：
    ```env
    AA_PREVIEW_ENABLED=true
-   AA_PREVIEW_DOMAIN=preview.v3.agents-anywhere.com
-   AA_PREVIEW_FRP_SERVER_ADDR=v3.agents-anywhere.com:7000
+   AA_PREVIEW_DOMAIN=preview.aa.example.test
+   AA_PREVIEW_FRP_SERVER_ADDR=aa.example.test:7000
    AA_PREVIEW_FRP_PLUGIN_SECRET=<强随机密钥>
 
    AA_PREVIEW_ACME_EMAIL=ops@example.com
@@ -48,6 +48,9 @@
    Volcengine_ACCESS_KEY_ID=<你的火山云 AccessKey ID>
    Volcengine_SECRET_ACCESS_KEY=<你的火山云 Secret Access Key>
    ```
+   > 示例里的 `aa.example.test` / `preview.aa.example.test` 是占位域名，部署前换成你自己的域名（例如
+   > `aa.example.com` / `preview.aa.example.com`），并保证 `AA_PREVIEW_DOMAIN` 是与 `AA_DOMAIN` 不同的、
+   > 已配好泛解析的子域。
    > 如需使用其他 DNS 服务商（如 Cloudflare `dns_cf`、阿里云 `dns_ali`、腾讯云 `dns_dp`），修改 `AA_PREVIEW_ACME_DNS` 并在 `compose.preview-wildcard.yml` 中透传对应环境变量即可。
 
 4. **使用 Overlay 启动**：

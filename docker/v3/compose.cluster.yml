@@ -17,7 +17,15 @@
 #   docker compose -f compose.cluster.yml up -d --build
 name: agents-anywhere-v3-cluster
 
+# Container hardening shared by every service: never gain privileges through a setuid
+# binary / file capability, and drop every Linux capability by default. Services that
+# genuinely need one (see postgres / redis / caddy below) re-add the minimum.
+x-hardened: &hardened
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: ["ALL"]
+
 x-etcd-common: &etcd-common
+  <<: *hardened
   image: quay.io/coreos/etcd:v3.5.17
   restart: unless-stopped
   environment:
@@ -32,6 +40,7 @@ x-etcd-common: &etcd-common
     interval: 10s
     timeout: 5s
     retries: 15
+  networks: [backend]
 
 x-router-env: &router-env
   MESHCALL_ROUTER_AUTH: ${MESHCALL_ROUTER_AUTH:?set MESHCALL_ROUTER_AUTH in .env}
@@ -50,10 +59,13 @@ x-router-env: &router-env
 
 x-control-env: &control-env
   AA_CONTROL_DB_URL: postgresql+asyncpg://aa:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/aa
-  AA_CONTROL_REDIS_URL: redis://redis:6379/0
+  # Redis now requires a password (see the `redis` service): keep both sides in sync.
+  AA_CONTROL_REDIS_URL: redis://:${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}@redis:6379/0
   AA_CONTROL_SECRET: ${AA_CONTROL_SECRET:?set AA_CONTROL_SECRET in .env}
   AA_CONTROL_AUTH_MODE: ${AA_CONTROL_AUTH_MODE:-local}
-  AA_CONTROL_SETUP_TOKEN: ${AA_CONTROL_SETUP_TOKEN:-}
+  # Mandatory: server-v3 refuses a first-admin bootstrap without it, and an empty value
+  # used to leave the "first registered user becomes admin" window open.
+  AA_CONTROL_SETUP_TOKEN: ${AA_CONTROL_SETUP_TOKEN:?set AA_CONTROL_SETUP_TOKEN in .env (used to create the first admin)}
   AA_CONTROL_REGISTRATION_OPEN: ${AA_CONTROL_REGISTRATION_OPEN:-false}
   AA_CONTROL_PUBLIC_ORIGIN: https://${AA_DOMAIN}/api/control
   AA_CONTROL_WEB_ORIGIN: https://${AA_DOMAIN}
@@ -78,7 +90,8 @@ x-control-env: &control-env
   AA_CONTROL_OIDC_STATUS_SYNC_API_KEY: ${AA_CONTROL_OIDC_STATUS_SYNC_API_KEY:-}
   AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_ID: ${AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_ID:-}
   AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_SECRET: ${AA_CONTROL_OIDC_STATUS_SYNC_CLIENT_SECRET:-}
-  AA_CONTROL_TOKENS_URL: ${AA_TOKENS_URL:-https://tokens-anywhere.com}
+  # Optional managed-key reuse for Orches via a Tokens-compatible API (empty disables it)
+  AA_CONTROL_TOKENS_URL: ${AA_TOKENS_URL:-}
   AA_CONTROL_TOKENS_URLS: ${AA_TOKENS_URLS:-}
   AA_CONTROL_TOKENS_CLIENT_ID: ${AA_TOKENS_CLIENT_ID:-}
   AA_CONTROL_TOKENS_CLIENT_SECRET: ${AA_TOKENS_CLIENT_SECRET:-}
@@ -120,6 +133,7 @@ x-control-env: &control-env
   AA_CONTROL_APNS_ENVIRONMENT: ${AA_APNS_ENVIRONMENT:-production}
 
 x-control-service: &control-service
+  <<: *hardened
   build: { context: ../../server-v3 }
   restart: unless-stopped
   environment: *control-env
@@ -129,6 +143,8 @@ x-control-service: &control-service
     router-1: { condition: service_started }
     router-2: { condition: service_started }
     router-3: { condition: service_started }
+  # backend: served by Caddy, talks to the Router cluster / S3. data: PostgreSQL + Redis only.
+  networks: [backend, data]
   healthcheck:
     test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz')"]
     interval: 10s
@@ -137,24 +153,41 @@ x-control-service: &control-service
 
 services:
   postgres:
-    image: postgres:17-alpine
+    <<: *hardened
+    # Pinned full version: the previous `17-alpine` re-resolved on every pull.
+    image: postgres:17.6-alpine
     restart: unless-stopped
+    # The official entrypoint runs as root to chown the data volume, then drops to the
+    # postgres user — that needs exactly these capabilities and nothing else.
+    cap_add: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETGID", "SETUID"]
     command: ["postgres", "-c", "max_connections=400"]
     environment:
       POSTGRES_USER: aa
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: aa
     volumes: [postgres:/var/lib/postgresql/data]
+    networks: [data]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U aa -d aa"]
       interval: 5s
       retries: 30
 
   redis:
+    <<: *hardened
     image: redis:8-alpine
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    # Redis caches device-flow / mobile-login / client tokens and rate-limit counters, so it
+    # must not be usable without a password.
+    command:
+      ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction",
+       "--requirepass", "${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}"]
+    # The entrypoint chowns /data and drops to the redis user before exec'ing redis-server.
+    cap_add: ["CHOWN", "SETGID", "SETUID"]
+    environment:
+      # Used by the healthcheck; avoids putting the password on the redis-cli command line.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}
     volumes: [redis:/data]
+    networks: [data]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -203,8 +236,10 @@ services:
     volumes: [etcd-3:/etcd-data]
 
   router-1:
+    <<: *hardened
     build: { context: ., dockerfile: router.Dockerfile }
     restart: unless-stopped
+    networks: [backend]
     environment:
       <<: *router-env
       MESHCALL_ROUTER_NODE_ID: router-1
@@ -215,8 +250,10 @@ services:
       etcd-3: { condition: service_healthy }
 
   router-2:
+    <<: *hardened
     build: { context: ., dockerfile: router.Dockerfile }
     restart: unless-stopped
+    networks: [backend]
     environment:
       <<: *router-env
       MESHCALL_ROUTER_NODE_ID: router-2
@@ -227,8 +264,10 @@ services:
       etcd-3: { condition: service_healthy }
 
   router-3:
+    <<: *hardened
     build: { context: ., dockerfile: router.Dockerfile }
     restart: unless-stopped
+    networks: [backend]
     environment:
       <<: *router-env
       MESHCALL_ROUTER_NODE_ID: router-3
@@ -239,11 +278,13 @@ services:
       etcd-3: { condition: service_healthy }
 
   migrate:
+    <<: *hardened
     build: { context: ../../server-v3 }
     environment: *control-env
     command: ["uv", "run", "--no-sync", "alembic", "upgrade", "head"]
     depends_on:
       postgres: { condition: service_healthy }
+    networks: [data]
 
   control-1:
     <<: *control-service
@@ -253,6 +294,7 @@ services:
     <<: *control-service
 
   web:
+    <<: *hardened
     build:
       context: ../..
       dockerfile: docker/v3/web.Dockerfile
@@ -262,6 +304,7 @@ services:
         COREPACK_NPM_REGISTRY: ${COREPACK_NPM_REGISTRY:-https://registry.npmjs.org}
     restart: unless-stopped
     depends_on: [control-1, control-2, control-3]
+    networks: [frontend]
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.status<500?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
@@ -269,7 +312,11 @@ services:
       retries: 10
 
   caddy:
-    image: caddy:2
+    <<: *hardened
+    # Pinned full version: `caddy:2` silently moved between minors on every pull.
+    image: caddy:2.11.9
+    # Binds 80/443 on the host.
+    cap_add: ["NET_BIND_SERVICE"]
     restart: unless-stopped
     ports: ["80:80", "443:443", "443:443/udp"]
     environment:
@@ -277,20 +324,29 @@ services:
       AA_S3_BUCKET: ${AA_S3_BUCKET:-aa-drive}
       AA_PREVIEW_DOMAIN: ${AA_PREVIEW_DOMAIN:-preview.localhost}
       AA_PREVIEW_FRP_PLUGIN_SECRET: ${AA_PREVIEW_FRP_PLUGIN_SECRET:-}
+      # Caddy appends it to the on-demand TLS `ask` URL (required by server-v3).
+      AA_PREVIEW_TLS_ASK_SECRET: ${AA_PREVIEW_TLS_ASK_SECRET:-}
     volumes:
       - ./Caddyfile.cluster:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
     depends_on: [web, control-1, control-2, control-3, router-1, router-2, router-3]
+    # frontend: terminates TLS for the Web app. backend: proxies /api/control, /mesh and S3.
+    networks: [frontend, backend]
 
   s3:
+    # RustFS only needs no-new-privileges here; its data-directory ownership handling is
+    # image-internal, so capabilities are left at the default rather than guessed.
+    security_opt: ["no-new-privileges:true"]
     profiles: [drive]
-    image: rustfs/rustfs:latest
+    # `latest` made every pull a silent image upgrade (S3 API surface included).
+    image: rustfs/rustfs:1.0.7
     restart: unless-stopped
     environment:
       RUSTFS_ACCESS_KEY: ${AA_S3_ACCESS_KEY_ID:-aa-drive}
       RUSTFS_SECRET_KEY: ${AA_S3_SECRET_ACCESS_KEY:-}
     volumes: [s3:/data]
+    networks: [backend]
 
 volumes:
   postgres:
@@ -301,3 +357,11 @@ volumes:
   caddy-data:
   caddy-config:
   s3:
+
+# Network segmentation: the database tier is only reachable from the control plane and the
+# migrator, and `data` has no route to the internet (`internal: true`).
+networks:
+  frontend:
+  backend:
+  data:
+    internal: true

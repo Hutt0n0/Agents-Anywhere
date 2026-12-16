@@ -15,6 +15,8 @@ __pycache__/
 web-next/out/
 .env.local
 .env.*.local
+# Self-hosted deployment secrets (database passwords, signing keys, preview tickets).
+docker/v3/.env
 
 # Dependency lockfiles are intentionally not committed in this repo.
 # Cross-platform package managers rewrite them frequently, creating noise.

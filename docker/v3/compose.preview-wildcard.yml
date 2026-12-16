@@ -9,7 +9,7 @@
 #   docker compose -f compose.yml -f compose.preview-wildcard.yml --profile previews up -d
 #
 # Required .env variables (Volcengine DNS default):
-#   AA_PREVIEW_DOMAIN=preview.v3.agents-anywhere.com
+#   AA_PREVIEW_DOMAIN=preview.aa.example.test
 #   AA_PREVIEW_ACME_EMAIL=ops@example.com
 #   Volcengine_ACCESS_KEY_ID=...
 #   Volcengine_SECRET_ACCESS_KEY=...
@@ -17,7 +17,13 @@
 services:
   preview-cert-renewer:
     profiles: [previews]
-    image: neilpang/acme.sh:latest
+    # `latest` re-resolved on every pull: a new acme.sh could change DNS hook behaviour or
+    # the default key length (3.1.x switched to ec-384) without any change in this repo.
+    # Bump deliberately after reading the upstream release notes.
+    image: neilpang/acme.sh:3.1.8
+    # Only chmod/mv happens here (no chown/setuid), so no capabilities are needed.
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: ["ALL"]
     restart: unless-stopped
     entrypoint: ["/bin/sh", "/usr/local/bin/preview-cert-renewer.sh"]
     environment:
@@ -35,6 +41,9 @@ services:
       - ./preview-cert-renewer.sh:/usr/local/bin/preview-cert-renewer.sh:ro
       - preview-acme-state:/acme.sh
       - preview-certs:/certs
+    # Only needs outbound HTTPS (ACME + DNS provider API): keep it off the app networks and
+    # avoid the implicit `default` bridge the base file no longer creates.
+    networks: [egress]
     healthcheck:
       test: ["CMD-SHELL", "test -s /certs/preview.crt && test -s /certs/preview.key"]
       interval: 5s
@@ -66,3 +75,6 @@ services:
 volumes:
   preview-acme-state:
   preview-certs:
+
+networks:
+  egress:

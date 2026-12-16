@@ -35,5 +35,14 @@ COPY --from=builder /repo/web-v3/.next/standalone ./
 COPY --from=builder /repo/web-v3/.next/static ./.next/static
 COPY --from=builder /repo/web-v3/public ./public
 
+# Run as an unprivileged user: the Next.js standalone server only needs to read its own
+# bundle (and write the image/ISR cache), so nothing here requires root.
+RUN addgroup -g 10001 -S aa-web \
+    && adduser -u 10001 -S -G aa-web aa-web \
+    && mkdir -p /app/.next/cache \
+    && chown -R 10001:10001 /app
+
+USER 10001:10001
+
 EXPOSE 3000
 CMD ["node", "server.js"]

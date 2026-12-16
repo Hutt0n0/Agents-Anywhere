@@ -1,6 +1,6 @@
 # Docker
 
-> AA v3 正在按 [新版架构](../docs/v3/next-architecture-proposal.md) 重写，旧的 v3 自托管部署已移到 [`_deprecated/docker/v3/`](../_deprecated/docker/v3/)（说明见 [docs/_deprecated/v3/self-hosting.md](../docs/_deprecated/v3/self-hosting.md)）。本页其余内容只适用于 v2。
+> v3 已按[新版架构](../docs/v3/next-architecture-proposal.md)重写落地，其自托管部署模板在 [`docker/v3/`](v3/README.md)：单主域名 + Caddy + `server-v3` / `web-v3` / `meshcall-router`，全部由部署方自托管，不含任何官方云地址或内置更新源。旧 v3 实现的历史副本保留在 [`_deprecated/docker/v3/`](../_deprecated/docker/v3/)（说明见 [docs/_deprecated/v3/self-hosting.md](../docs/_deprecated/v3/self-hosting.md)），已停用。本页其余内容只适用于 v2。
 
 Docker deployment for the Agents Anywhere v2 mainline. For existing databases,
 read [Upgrading](../docs/upgrading.md) before running Compose. The current

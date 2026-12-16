@@ -74,7 +74,7 @@ jobs:
       orches_cli: ${{ steps.paths.outputs.orches_cli }}
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Select checks for changed paths
         id: paths
         shell: bash
@@ -200,7 +200,7 @@ jobs:
       AGENT_SERVER_TEST_DB_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/agents_anywhere_test
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install plugin dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -238,7 +238,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
@@ -266,8 +266,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
-      - uses: actions/setup-node@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Set up uv and Python
@@ -316,7 +316,7 @@ jobs:
       AGENT_SERVER_TEST_DB_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/agents_anywhere_test
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 0
       - name: Set up uv and Python
@@ -339,7 +339,7 @@ jobs:
         run: uv run --no-sync python -m scripts.export_workflow_schemas --check
       - name: Restore test dependency baseline
         if: github.event_name == 'workflow_dispatch' && inputs.server_mode != 'verify'
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: server/.testmondata*
           key: server-testmon-v1-${{ runner.os }}-${{ hashFiles('server/pyproject.toml', 'connector/pyproject.toml') }}-${{ github.sha }}
@@ -365,7 +365,7 @@ jobs:
         run: uv run --no-sync python -m scripts.check_tests --mode "${{ inputs.server_mode || 'verify' }}" --workers "${{ inputs.server_workers || '4' }}" --base "$CHECK_BASE"
       - name: Publish Server timing and selection report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: server-test-report
           include-hidden-files: true
@@ -392,7 +392,7 @@ jobs:
           PYTHON
       - name: Save successful test dependency baseline
         if: success() && github.event_name == 'workflow_dispatch' && inputs.server_mode != 'verify'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: server/.testmondata*
           key: server-testmon-v1-${{ runner.os }}-${{ hashFiles('server/pyproject.toml', 'connector/pyproject.toml') }}-${{ github.sha }}
@@ -408,7 +408,7 @@ jobs:
         working-directory: web-next
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install client dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -432,7 +432,7 @@ jobs:
         working-directory: desktop-workbench
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install client dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -457,7 +457,7 @@ jobs:
         working-directory: connector-v3
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install Connector dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -477,7 +477,7 @@ jobs:
         working-directory: web-v3
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install client dependencies
         uses: ./.github/actions/setup-yarn
         with:
@@ -500,7 +500,7 @@ jobs:
         working-directory: desktop-v3
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       # Desktop reads the Connector's generated contract and starts a real Connector process.
       - name: Install Connector dependencies
         uses: ./.github/actions/setup-yarn
@@ -557,7 +557,7 @@ jobs:
         working-directory: server-v3
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Set up uv and Python
         uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
@@ -581,9 +581,9 @@ jobs:
         working-directory: orches-cli
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
@@ -605,9 +605,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Check out repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Set up Go for MeshCall contract codegen check
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version: ${{ env.GO_VERSION }}
           cache: false
