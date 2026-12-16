@@ -138,7 +138,8 @@ export function defaultSelectedScopes(scopes: McpConsentScopeView[]): McpScope[]
 }
 
 export function canApprove(selection: { scopes: readonly string[]; deviceIds: readonly string[] }): boolean {
-  // An empty device list would grant every normal device (including future ones), so the consent
-  // page always requires an explicit choice.
+  // An empty device list now grants no devices at all (the server treats `[]` as the empty set, and
+  // only an explicit `all_devices` marker widens it), so approving with nothing selected would hand
+  // the client a grant it cannot use. Require an explicit choice for a usable grant.
   return selection.scopes.length > 0 && selection.deviceIds.length > 0
 }

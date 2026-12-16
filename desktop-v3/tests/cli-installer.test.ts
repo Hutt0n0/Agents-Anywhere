@@ -126,7 +126,15 @@ echo '{"ok":true,"data":{"entries":[{"id":"agents","label":"Shared Agents","dir"
   const upgraded = await installDesktopCli(nativeOpts);
   assert.equal(upgraded.ok, true);
   assert.equal(upgraded.status.upToDate, true);
-  const out = execFileSync(path.join(binDir, "orches"), ["--version"], { encoding: "utf8" }).trim();
+  // Invoke the shim with the same sanitised environment the installer uses for the native binary.
+  // Without this the assertion inherits the host's env, so running the suite from an Electron host
+  // (which sets ELECTRON_RUN_AS_NODE=1) fails even though the product strips the variable correctly.
+  const shimEnv = { ...process.env };
+  delete shimEnv.ELECTRON_RUN_AS_NODE;
+  const out = execFileSync(path.join(binDir, "orches"), ["--version"], {
+    encoding: "utf8",
+    env: shimEnv,
+  }).trim();
   assert.equal(out, "3.0.0-native-test");
 
   // 4. Skill install runs through the native binary without leaking ELECTRON_RUN_AS_NODE
