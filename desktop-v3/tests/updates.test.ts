@@ -271,7 +271,7 @@ test("v2-compatible /healthz fallback detects newer server version and honors ig
   });
   t.after(() => svc.dispose());
 
-  const state = await svc.syncSession("https://v3.agents-anywhere.com");
+  const state = await svc.syncSession("https://aa.example.test");
   assert.equal(state.status, "available");
   assert.equal(state.source, "server");
   assert.equal(state.mode, "installer");
@@ -535,8 +535,8 @@ test("primary generic feed 404 falls back cleanly to GitHub Releases in packaged
     isPackaged: true,
     initialAutoDownload: false,
     config: {
-      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
-      prereleaseFeedUrl: "https://www.agents-anywhere.com/api/download/v3/update/prerelease",
+      feedUrl: "https://updates.aa.example.test/v3/update",
+      prereleaseFeedUrl: "https://updates.aa.example.test/v3/update/prerelease",
       github: { owner: "anywhere-labs", repo: "Agents-Anywhere" },
     },
     fetcher: async (input) => {
@@ -551,7 +551,7 @@ test("primary generic feed 404 falls back cleanly to GitHub Releases in packaged
   });
   t.after(() => svc.dispose());
 
-  await svc.syncSession("https://v3.agents-anywhere.com/api/control");
+  await svc.syncSession("https://aa.example.test/api/control");
   const state = svc.getState();
   assert.equal(state.status, "available");
   assert.equal(state.mode, "auto");
@@ -572,8 +572,8 @@ test("primary feed failure is NOT swallowed as fake upToDate when /healthz only 
     platform: "darwin",
     isPackaged: false,
     config: {
-      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
-      prereleaseFeedUrl: "https://www.agents-anywhere.com/api/download/v3/update/prerelease",
+      feedUrl: "https://updates.aa.example.test/v3/update",
+      prereleaseFeedUrl: "https://updates.aa.example.test/v3/update/prerelease",
     },
     fetcher: async (input) => {
       if (String(input).endsWith("/healthz")) {
@@ -586,7 +586,7 @@ test("primary feed failure is NOT swallowed as fake upToDate when /healthz only 
   });
   t.after(() => svc.dispose());
 
-  const state = await svc.syncSession("https://v3.agents-anywhere.com/api/control");
+  const state = await svc.syncSession("https://aa.example.test/api/control");
   assert.equal(state.status, "error");
   assert.equal(state.error, "checkFailed");
   assert.match(state.errorDetail ?? "", /404/);
@@ -622,13 +622,13 @@ test("unpackaged GitHub Releases Atom fallback resolves beta-mac.yml and prefers
     isPackaged: false,
     initialAutoDownload: false,
     config: {
-      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      feedUrl: "https://updates.aa.example.test/v3/update",
       github: { owner: "anywhere-labs", repo: "Agents-Anywhere" },
     },
     fetcher: async (input) => {
       const url = String(input);
       requestedUrls.push(url);
-      if (url === "https://www.agents-anywhere.com/api/download/v3/update/beta-mac.yml") {
+      if (url === "https://updates.aa.example.test/v3/update/beta-mac.yml") {
         return fakeResponse("not found", { status: 404 });
       }
       if (url === "https://github.com/anywhere-labs/Agents-Anywhere/releases.atom") {
@@ -661,7 +661,7 @@ test("unpackaged GitHub Releases Atom fallback resolves beta-mac.yml and prefers
   assert.equal(checked.status, "available");
   assert.equal(checked.latestVersion, "3.0.0-beta.5");
   assert.equal(checked.releaseNotes, "Fix updater & scrolling");
-  assert.ok(requestedUrls.includes("https://www.agents-anywhere.com/api/download/v3/update/beta-mac.yml"));
+  assert.ok(requestedUrls.includes("https://updates.aa.example.test/v3/update/beta-mac.yml"));
   assert.ok(requestedUrls.includes("https://github.com/anywhere-labs/Agents-Anywhere/releases.atom"));
 });
 
@@ -678,7 +678,7 @@ test("stable channel treats X-AA-Update-Status: no-release and older GitHub v2 t
     isPackaged: false,
     initialAllowPrerelease: false,
     config: {
-      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      feedUrl: "https://updates.aa.example.test/v3/update",
       github: { owner: "anywhere-labs", repo: "Agents-Anywhere" },
     },
     fetcher: async () =>
@@ -713,7 +713,7 @@ test("stable channel treats X-AA-Update-Status: no-release and older GitHub v2 t
     isPackaged: true,
     initialAllowPrerelease: false,
     config: {
-      feedUrl: "https://www.agents-anywhere.com/api/download/v3/update",
+      feedUrl: "https://updates.aa.example.test/v3/update",
       github: { owner: "anywhere-labs", repo: "Agents-Anywhere" },
     },
     fetcher: async () => fakeResponse("", { status: 404 }),

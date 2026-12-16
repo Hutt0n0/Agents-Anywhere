@@ -14,7 +14,7 @@ test("normalizeSideBrowserUrl expands developer shorthands and enforces http(s) 
   assert.equal(normalizeSideBrowserUrl(":13099/admin"), "http://127.0.0.1:13099/admin");
   assert.equal(normalizeSideBrowserUrl("localhost:5173/app"), "http://localhost:5173/app");
   assert.equal(normalizeSideBrowserUrl("127.0.0.1:8080/docs"), "http://127.0.0.1:8080/docs");
-  assert.equal(normalizeSideBrowserUrl("v3.agents-anywhere.com/admin"), "https://v3.agents-anywhere.com/admin");
+  assert.equal(normalizeSideBrowserUrl("aa.example.test/admin"), "https://aa.example.test/admin");
   assert.equal(normalizeSideBrowserUrl("https://example.com/a?b=1"), "https://example.com/a?b=1");
   assert.equal(normalizeSideBrowserUrl("about:blank"), "about:blank");
 

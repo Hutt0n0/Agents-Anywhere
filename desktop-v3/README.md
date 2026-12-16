@@ -58,7 +58,7 @@ corepack yarn dist:linux    # 生成 AppImage / deb + latest-linux.yml
   - 为控制安装包体积与公证耗时，桌面打包仅保留纯 JS 的 `@anthropic-ai/claude-agent-sdk`（不打入约 400 MB/架构的 `claude-agent-sdk-*` 原生二进制），运行时统一优先调用用户本机已安装的 `claude` CLI。
   - 未配置凭据时自动退化为未签名包（传入 `CSC_IDENTITY_AUTO_DISCOVERY=false` 可强制未签名）。
 - **双轨软件更新（Generic HTTPS Feed + v2 `/healthz` 兼容回退）**：
-  - 默认内置控制面地址为 `https://v3.agents-anywhere.com/api/control`，更新源配置位于 [config.json](config.json)（支持 `AA_DESKTOP_UPDATE_FEED_URL` / `AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL` 覆盖）。
+  - **不内置任何控制面地址与更新源**：[config.json](config.json) 的 `defaultControlUrl`、`updates.feedUrl`、`updates.prereleaseFeedUrl`、`updates.downloadUrls` 与 `updates.github` 默认全部为空，自托管部署在打包前填入自己的地址（也可用 `AA_DESKTOP_CONTROL_URL` / `AA_DESKTOP_UPDATE_FEED_URL` / `AA_DESKTOP_UPDATE_PRERELEASE_FEED_URL` 覆盖控制面与 Feed）。未配置控制面时登录页要求手填服务器地址；未配置 Feed 时不发起任何更新检查，界面按「已是最新版本」处理。
   - 打包且已签名环境下，通过 `electron-updater` 从 Generic HTTPS Feed（`latest-mac.yml` / `latest.yml` / `latest-linux.yml`）后台静默差量下载，并在退出安装前优雅停止托管的 `connector-v3`；未签名或无法访问 Feed 时自动回退到服务端 `/healthz` 版本检测与 HTTPS 安装包下载。
 
 ## 注意事项

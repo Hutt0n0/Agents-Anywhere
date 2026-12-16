@@ -255,7 +255,7 @@ let mockInstanceSettings: InstanceSettings = {
 }
 
 const mockServiceInfo: ServiceInfo = {
-  endpoint: "https://anywhere.t4wefan.pub",
+  endpoint: "https://aa.example.test",
   version: "2.0.0",
   database: "PostgreSQL",
   databasePath: "postgres:5432/agents_anywhere",

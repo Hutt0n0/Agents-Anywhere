@@ -1,7 +1,8 @@
 export const onboarding = {
   agents: ["Codex", "Claude Code", "DSH"],
-  downloadsUrl: "https://github.com/anywhere-labs/Agents-Anywhere/releases",
-  learnMoreUrl: "https://agents-anywhere.com",
+  // The deployment supplies these; an empty value hides the matching action.
+  downloadsUrl: process.env.NEXT_PUBLIC_AGENTS_ANYWHERE_DESKTOP_DOWNLOAD_URL ?? "",
+  learnMoreUrl: process.env.NEXT_PUBLIC_AGENTS_ANYWHERE_LEARN_MORE_URL ?? "",
 } as const
 
 export const steps = [

@@ -177,10 +177,15 @@ async function syncBackendServerConnection(): Promise<void> {
 }
 
 function activeDesktopServer(): DesktopServerConnection {
-  return serverStore?.get() ?? resolveDesktopServer(
-    process.env.WORKBENCH_API_ORIGIN?.trim() || process.env.AGENTS_ANYWHERE_API?.trim() || config.cloud.serverUrl,
-    { env: process.env, development: !app.isPackaged },
-  );
+  const saved = serverStore?.get();
+  if (saved) return saved;
+  // No server is built in: the environment or config may name one, and
+  // otherwise the connection stays unconfigured until the user signs in.
+  const configured = process.env.WORKBENCH_API_ORIGIN?.trim() || process.env.AGENTS_ANYWHERE_API?.trim();
+  return resolveDesktopServer(configured || undefined, {
+    env: process.env,
+    development: !app.isPackaged,
+  });
 }
 
 function registerDesktopOAuthProtocol(): void {
@@ -755,7 +760,9 @@ function registerIpcHandlers(): void {
     desktopOAuthAttempt += 1;
     pendingDesktopOAuth = null;
     try {
-      const server = resolveDesktopServer(input?.serverUrl ?? config.cloud.serverUrl, {
+      // No server address ships with the app, so a blank built-in value means "ask the user":
+      // pass undefined (not "") or resolveDesktopServer treats it as an explicit bad address.
+      const server = resolveDesktopServer(input?.serverUrl ?? (config.cloud.serverUrl?.trim() || undefined), {
         env: process.env,
         development: !app.isPackaged,
       });

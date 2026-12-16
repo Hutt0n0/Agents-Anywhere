@@ -182,7 +182,7 @@ test("SettingsStore defaults sidebarTranslucency to true / 20 / mica and validat
   try {
     const file = path.join(tmpDir, "desktop-settings.json")
     const store = new SettingsStore(file, {
-      controlUrl: "https://v3.agents-anywhere.com",
+      controlUrl: "https://aa.example.test",
       sidebarTranslucency: true,
       sidebarTranslucencyLevel: 20,
       sidebarTranslucencyMaterial: "mica",

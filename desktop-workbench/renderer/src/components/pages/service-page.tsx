@@ -4,7 +4,6 @@ import * as React from "react"
 import {
   Check,
   Copy,
-  ExternalLink,
   Globe,
   KeyRound,
   RefreshCw,
@@ -940,15 +939,6 @@ function AboutCard() {
           <Globe />
         </CardAction>
       </CardHeader>
-      <CardContent className="flex flex-wrap gap-2">
-        <Button asChild variant="outline">
-          <a href="https://github.com/anywhere-labs/Agents-Anywhere" target="_blank" rel="noreferrer">
-            <Globe data-icon="inline-start" />
-            {t("viewOnGithub")}
-            <ExternalLink data-icon="inline-end" />
-          </a>
-        </Button>
-      </CardContent>
     </Card>
   )
 }

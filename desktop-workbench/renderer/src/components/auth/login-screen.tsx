@@ -8,6 +8,7 @@ import { Field, FieldError, FieldGroup, FieldLabel, FieldSeparator } from "@/com
 import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group"
 import { AuthShell } from "./auth-shell"
 import { useAuth } from "./auth-context"
+import { getDesktopServerConnection } from "@/features/desktop/server-connection"
 import { useTranslations } from "next-intl"
 
 export function LoginScreen() {
@@ -19,7 +20,11 @@ export function LoginScreen() {
     clearError,
   } = useAuth()
   const t = useTranslations("auth")
-  const [showServer, setShowServer] = useState(false)
+  // No server address ships with the app. Without a configured default the
+  // self-hosted field is the only way in, so it starts open and no cloud
+  // button is offered.
+  const unconfigured = !getDesktopServerConnection()?.serverUrl
+  const [showServer, setShowServer] = useState(unconfigured)
   const [serverUrl, setServerUrl] = useState("")
   const [loginTarget, setLoginTarget] = useState<"cloud" | "server">("cloud")
   const busy = oauthStatus === "opening"
@@ -39,11 +44,13 @@ export function LoginScreen() {
       </div>
 
       <div className="flex flex-col gap-7">
-        <LoginAction
-          loading={busy && loginTarget === "cloud"}
-          disabled={busy || !desktopOAuthAvailable}
-          startLogin={() => startLogin("cloud")}
-        />
+        {unconfigured ? null : (
+          <LoginAction
+            loading={busy && loginTarget === "cloud"}
+            disabled={busy || !desktopOAuthAvailable}
+            startLogin={() => startLogin("cloud")}
+          />
+        )}
 
         {showServer ? (
           <form
@@ -54,7 +61,7 @@ export function LoginScreen() {
               if (serverUrl.trim() && !busy && desktopOAuthAvailable) void startLogin("server")
             }}
           >
-            <FieldSeparator>OR</FieldSeparator>
+            {unconfigured ? null : <FieldSeparator>OR</FieldSeparator>}
             <FieldGroup className="gap-4">
               <Field data-invalid={Boolean(error && loginTarget === "server")} data-disabled={busy}>
                 <FieldLabel htmlFor="desktop-server-url">{t("login.selfHosted")}</FieldLabel>

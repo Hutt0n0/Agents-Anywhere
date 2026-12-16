@@ -91,7 +91,7 @@ test("SettingsStore persists serviceProxyMode, serviceProxyUrl, and serviceProxy
   try {
     const file = path.join(dir, "desktop-settings.json");
     const store1 = new SettingsStore(file, {
-      controlUrl: "https://v3.agents-anywhere.com/api/control",
+      controlUrl: "https://aa.example.test/api/control",
       serviceProxyMode: "system",
       serviceProxyUrl: null,
       serviceProxyNoProxy: null,
@@ -103,7 +103,7 @@ test("SettingsStore persists serviceProxyMode, serviceProxyUrl, and serviceProxy
       serviceProxyNoProxy: "intranet.local; *.corp",
     });
     const store2 = new SettingsStore(file, {
-      controlUrl: "https://v3.agents-anywhere.com/api/control",
+      controlUrl: "https://aa.example.test/api/control",
       serviceProxyMode: "system",
     });
     assert.equal(store2.get().serviceProxyMode, "custom");

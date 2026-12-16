@@ -608,8 +608,12 @@ export class ConnectorSupervisor extends EventEmitter {
       return;
     }
 
+    // The Connector no longer prints its admin token on the ready line (it would be captured in any
+    // log that records child stdout); the discovery file it writes beforehand carries it instead.
+    // Fall back to the ready payload so an older Connector still works.
+    const adminToken = readDiscovery(this.dataDir)?.admin_token ?? ready.admin_token;
     const mesh = new Mesh(new Router(ready.router_url), {
-      token: ready.admin_token,
+      token: adminToken,
       retry: false,
     });
     const admin = new LocalAdminClient(mesh);

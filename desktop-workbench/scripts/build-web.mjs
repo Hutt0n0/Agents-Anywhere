@@ -7,7 +7,11 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const rendererPackage = "agents-anywhere-desktop-renderer";
 const yarnCommand = process.platform === "win32" ? "yarn.cmd" : "yarn";
 const desktopConfig = JSON.parse(readFileSync(new URL("../config.json", import.meta.url), "utf8"));
-const apiOrigin = process.env.WORKBENCH_API_ORIGIN?.trim() || process.env.AGENTS_ANYWHERE_API?.trim() || desktopConfig.cloud.serverUrl;
+// No backend address ships with the app. A deployment names its own; local
+// builds without one fall back to the loopback server the rest of the repo uses,
+// never to a vendor host.
+const apiOrigin = process.env.WORKBENCH_API_ORIGIN?.trim() || process.env.AGENTS_ANYWHERE_API?.trim() ||
+  desktopConfig.cloud.serverUrl?.trim() || "http://127.0.0.1:8000";
 const apiNamespace = process.env.WORKBENCH_API_NAMESPACE ?? process.env.AGENTS_ANYWHERE_API_NAMESPACE ?? desktopConfig.apiNamespace;
 
 const build = spawn(yarnCommand, ["workspace", rendererPackage, "build"], {

@@ -34,17 +34,32 @@ export function normalizeServerOrigin(value: string): string {
 }
 
 export function resolveDesktopServer(
-  value = config.cloud.serverUrl,
+  value?: string,
   options: { env?: NodeJS.ProcessEnv; development?: boolean } = {},
 ): DesktopServerConnection {
-  const serverUrl = normalizeServerOrigin(value);
+  // No server address ships with the app: without one the deployment (or the
+  // user, at sign-in) has to supply it. An explicitly passed blank value is
+  // still rejected so the sign-in error names the problem.
+  const builtIn = (config.cloud.serverUrl ?? "").trim();
+  const requested = value ?? builtIn;
+  if (!requested.trim()) {
+    if (value !== undefined) {
+      throw new DesktopServerError(
+        "invalidServer",
+        "Enter an HTTP or HTTPS server address without credentials, query parameters, or a page path.",
+      );
+    }
+    return { serverUrl: "", apiNamespace: config.apiNamespace, oauthWebOrigin: "" };
+  }
+  const serverUrl = normalizeServerOrigin(requested);
   const env = options.env ?? {};
   const configuredOrigin = env.WORKBENCH_API_ORIGIN?.trim() || env.AGENTS_ANYWHERE_API?.trim();
   const usesConfiguredServer = configuredOrigin && normalizeServerOrigin(configuredOrigin) === serverUrl;
   const namespace = usesConfiguredServer
     ? env.WORKBENCH_API_NAMESPACE ?? env.AGENTS_ANYWHERE_API_NAMESPACE ?? config.apiNamespace
     : config.apiNamespace;
-  let oauthWebOrigin = serverUrl === config.cloud.serverUrl ? config.cloud.oauthWebOrigin : serverUrl;
+  const builtInWebOrigin = (config.cloud.oauthWebOrigin ?? "").trim();
+  let oauthWebOrigin = serverUrl === builtIn && builtInWebOrigin ? builtInWebOrigin : serverUrl;
   const explicitWebOrigin = usesConfiguredServer && env.WORKBENCH_OAUTH_WEB_ORIGIN?.trim();
   if (explicitWebOrigin) {
     oauthWebOrigin = normalizeServerOrigin(explicitWebOrigin);

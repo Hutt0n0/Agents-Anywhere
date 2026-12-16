@@ -76,18 +76,21 @@ yarn dev
 ```
 
 `yarn dev` starts the bundled `renderer` Next app on the first available local port from `5184`, waits for it, then opens Electron.
-By default, the embedded web app talks to `https://web.agents-anywhere.com`.
+No backend address ships with the build: `config.json` carries no vendor default and no `WORKBENCH_API_ORIGIN` / `AGENTS_ANYWHERE_API` is set, so a deployment names the server it uses. When nothing is configured, the login page opens on the self-hosted server field and there is no Cloud button.
 The desktop shell uses the `/api/v2` API namespace by default.
 
 ## Login and server configuration
 
-The login page offers **Agents Anywhere Cloud** and an expandable self-hosted
+The login page offers the configured server and an expandable self-hosted
 server form. Both check `GET /api/v2/health` and require `status: "ok"` before
 opening sign-in. HTTP errors, invalid responses, and a 10-second timeout stay on
-the login page so the address can be corrected and retried.
+the login page so the address can be corrected and retried. When
+`cloud.serverUrl` is empty and no environment variable names a server, the Cloud
+button is hidden and only the self-hosted form can sign in.
 
-`config.json` is the shared source for the official Cloud backend/Web origins,
-API namespace, health timeout, and Desktop OAuth client settings. The build and
+`config.json` is the shared source for the configured backend/Web origins, API
+namespace, health timeout, and Desktop OAuth client settings. Both origin fields
+are empty by default, so a deployment fills in its own addresses. The build and
 development launchers read the same file. The OAuth protocol must also match the
 registered scheme in `package.json` and the server's first-party client registry.
 
@@ -102,13 +105,26 @@ The packaged app uses the system browser. Development uses a separate Web
 window with the same OAuth flow, intercepting the callback without installing
 an OS protocol handler. After sign-in succeeds, the server is remembered in
 `desktop-server.json` in Electron's user-data directory; API requests, downloads,
-and WebSockets follow that server. Cloud sign-in always selects the official
-Cloud address, regardless of a previously entered self-hosted address.
+and WebSockets follow that server. The Cloud button signs in to the configured
+default server (`cloud.serverUrl`, or `WORKBENCH_API_ORIGIN` / `AGENTS_ANYWHERE_API`),
+regardless of a previously entered self-hosted address; with no configured
+default that button is not offered.
 
 For separate API/Web deployments, set `WORKBENCH_API_ORIGIN` and
 `WORKBENCH_OAUTH_WEB_ORIGIN` to the matching pair, then enter that API origin in
 the self-hosted form. The override applies only to that backend. In development,
 loopback API port `8000` defaults to Web port `5174`.
+
+Download and help entries inside the embedded app ship empty as well. A
+deployment that publishes installers sets these renderer variables at build
+time; an empty value hides the entry instead of linking to a vendor site:
+
+| Variable | Entry it fills |
+| --- | --- |
+| `NEXT_PUBLIC_AGENTS_ANYWHERE_DOWNLOAD_PAGE_URL` | Mobile download page in the web app |
+| `NEXT_PUBLIC_AGENTS_ANYWHERE_ANDROID_DOWNLOAD_URL` | Android download address |
+| `NEXT_PUBLIC_AGENTS_ANYWHERE_DESKTOP_DOWNLOAD_URL` | Desktop installer page in the pairing dialog and onboarding |
+| `NEXT_PUBLIC_AGENTS_ANYWHERE_LEARN_MORE_URL` | "Learn more" action on the onboarding completion slide |
 
 ## Renderer startup
 
@@ -321,14 +337,15 @@ icon. Ignoring persists the exact server version in
 version prompts again. The download icon beside the account avatar remains
 visible whenever the Server is ahead of the build baseline, including after ignoring a version.
 
-`updates.downloadUrls` in `config.json` maps `process.platform` to the fixed
-HTTPS installer address. `darwin` and `win32` point at
-`https://www.agents-anywhere.com/api/download/<mac|windows>/latest`, which the
-official site redirects to the latest installer. The site has no Linux
-installer, so Linux and `.invalid` placeholder addresses report that the
-download is not available. Downloads stream into `<Electron userData>/updates/downloads`
-with progress, remove incomplete files on failure/quit, and open the completed
-installer with the OS. Installing the new app remains an installer operation.
+`updates.downloadUrls` in `config.json` maps `process.platform` to the HTTPS
+installer address of the deployment. Both entries (`darwin`, `win32`) are empty
+by default: whoever deploys the Desktop build owns its update feed and fills in
+the addresses its own servers publish. An empty entry, an unset platform, a
+non-HTTPS address, and `.invalid` placeholders all report that the download is
+not available, and no vendor address is ever used as a fallback. Downloads
+stream into `<Electron userData>/updates/downloads` with progress, remove
+incomplete files on failure/quit, and open the completed installer with the OS.
+Installing the new app remains an installer operation.
 
 ## Shared local machine record
 

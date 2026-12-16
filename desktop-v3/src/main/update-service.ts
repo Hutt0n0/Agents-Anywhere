@@ -629,9 +629,11 @@ export class DesktopUpdateService {
           }
         }
 
-        // Track 1: Primary Generic HTTPS Feed (`www.agents-anywhere.com/api/download/v3/update*`
-        // or server-advertised mirror). Preferred over `/healthz` version fallback whenever it
-        // reports a newer update.
+        // Track 1: Primary Generic HTTPS Feed (deployment-configured, see
+        // `AA_DESKTOP_UPDATE_FEED_URL` / `config.json` `updates.feedUrl`, or a
+        // server-advertised mirror). Preferred over `/healthz` version fallback whenever it
+        // reports a newer update. No feed is baked in, so an unconfigured build never
+        // phones home and simply reports "up to date".
         const feedUrl = this.effectiveFeedUrl();
         if (feedUrl) {
           try {
