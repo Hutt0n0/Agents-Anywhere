@@ -145,7 +145,7 @@ def _add_pair_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "server",
         nargs="?",
-        help="backend server URL, for example anywhere.com or https://api.anywhere.com",
+        help="backend server URL, for example server.example or https://api.server.example",
     )
     parser.add_argument(
         "--poll-interval", type=float, default=2, help="seconds between pairing polls"

@@ -104,8 +104,9 @@ test('onboarding embeds one-click Agent configuration and can continue without c
   await click(container, '下一步')
   assert.ok(container.querySelector('[data-slide="complete"]'))
   assert.match(container.textContent, /You are\nall set\./)
-  assert.equal([...container.querySelectorAll('a')].find(a => a.textContent.includes('下载桌面程序')).getAttribute('href'), 'https://github.com/anywhere-labs/Agents-Anywhere/releases')
-  assert.equal([...container.querySelectorAll('a')].find(a => a.textContent.includes('了解更多')).getAttribute('href'), 'https://agents-anywhere.com')
+  // No deployment download or vendor page is built in, so neither action renders.
+  assert.equal([...container.querySelectorAll('a')].some(a => a.textContent.includes('下载桌面程序')), false)
+  assert.equal([...container.querySelectorAll('a')].some(a => a.textContent.includes('了解更多')), false)
   assert.equal(document.querySelector('[role="dialog"]'), null)
   await click(container, '立刻体验')
   assert.equal(window.location.hash, '#/')

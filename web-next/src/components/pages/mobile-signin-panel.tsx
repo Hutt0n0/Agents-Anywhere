@@ -349,6 +349,8 @@ function StepIndicator({ current, total, label }: { current: number; total: numb
 
 function DownloadLink() {
   const t = useTranslations("dashboard.mobileConnections")
+  // A deployment that has not published a download page shows no dead entry.
+  if (!PRODUCT_LINKS.downloadPageUrl) return null
   return (
     <div className="flex flex-col items-start gap-3">
       <Button type="button" variant="outline" size="lg" asChild>

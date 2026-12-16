@@ -26,6 +26,12 @@ const nextConfig: NextConfig = {
   env: {
     NEXT_PUBLIC_AGENTS_ANYWHERE_API: browserApiTarget,
     NEXT_PUBLIC_AGENTS_ANYWHERE_API_NAMESPACE: apiNamespace,
+    // Download / help addresses come from the deployment; empty hides the entry
+    // instead of linking to a vendor site.
+    NEXT_PUBLIC_AGENTS_ANYWHERE_DOWNLOAD_PAGE_URL: process.env.NEXT_PUBLIC_AGENTS_ANYWHERE_DOWNLOAD_PAGE_URL ?? "",
+    NEXT_PUBLIC_AGENTS_ANYWHERE_ANDROID_DOWNLOAD_URL: process.env.NEXT_PUBLIC_AGENTS_ANYWHERE_ANDROID_DOWNLOAD_URL ?? "",
+    NEXT_PUBLIC_AGENTS_ANYWHERE_DESKTOP_DOWNLOAD_URL: process.env.NEXT_PUBLIC_AGENTS_ANYWHERE_DESKTOP_DOWNLOAD_URL ?? "",
+    NEXT_PUBLIC_AGENTS_ANYWHERE_LEARN_MORE_URL: process.env.NEXT_PUBLIC_AGENTS_ANYWHERE_LEARN_MORE_URL ?? "",
   },
   experimental: {
     // Full timeline sync uses HTTP ingest through this same-origin proxy.

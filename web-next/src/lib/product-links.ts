@@ -12,8 +12,10 @@ export const PRODUCT_LINKS: {
   tokensAnywhereUrl: process.env.NEXT_PUBLIC_TOKENS_ANYWHERE_URL ?? '',
   desktopDownloadUrl: '',
   landingPageUrl: '',
-  downloadPageUrl: 'https://agents-anywhere.com/download',
-  androidDownloadUrl: 'https://github.com/anywhere-labs/Agents-Anywhere/releases/latest',
+  // Download pages ship with no built-in address: the deployment sets them, and
+  // an empty value hides the download entry instead of linking to a vendor site.
+  downloadPageUrl: process.env.NEXT_PUBLIC_AGENTS_ANYWHERE_DOWNLOAD_PAGE_URL ?? '',
+  androidDownloadUrl: process.env.NEXT_PUBLIC_AGENTS_ANYWHERE_ANDROID_DOWNLOAD_URL ?? '',
   iosDownloadUrl: '',
   webAppHref: '#/',
 }
