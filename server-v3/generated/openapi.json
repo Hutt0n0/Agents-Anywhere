@@ -2224,6 +2224,7 @@
         "type": "object"
       },
       "AssistantTokensView": {
+        "description": "Tokens Anywhere managed-key status for the current account.\n\n``configured`` reports whether this deployment configured its own Tokens Anywhere site\n(``AA_CONTROL_TOKENS_URL`` / ``AA_CONTROL_TOKENS_CLIENT_ID``). When it is false the\nmanaged-key capability is unavailable and the mutating endpoints answer\n``tokens_not_configured`` instead of reaching out to any built-in default host.",
         "properties": {
           "available_sites": {
             "items": {
@@ -2235,6 +2236,11 @@
           "client_id": {
             "title": "Client Id",
             "type": "string"
+          },
+          "configured": {
+            "description": "Whether the deployment configured a Tokens Anywhere site; false disables the managed-key capability (tokens_url/client_id/available_sites are then empty).",
+            "title": "Configured",
+            "type": "boolean"
           },
           "connected": {
             "title": "Connected",
@@ -2323,6 +2329,7 @@
         },
         "required": [
           "connected",
+          "configured",
           "tokens_url",
           "client_id"
         ],
@@ -2339,6 +2346,11 @@
             ],
             "title": "Auth Mode",
             "type": "string"
+          },
+          "device_sharing_enabled": {
+            "default": false,
+            "title": "Device Sharing Enabled",
+            "type": "boolean"
           },
           "needs_bootstrap": {
             "title": "Needs Bootstrap",
@@ -2839,8 +2851,7 @@
           "device_id": {
             "anyOf": [
               {
-                "maxLength": 128,
-                "minLength": 1,
+                "pattern": "^[A-Za-z0-9_-]{8,128}$",
                 "type": "string"
               },
               {
@@ -3158,6 +3169,18 @@
             "title": "Access Level",
             "type": "string"
           },
+          "client_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Client Id"
+          },
           "client_label": {
             "anyOf": [
               {
@@ -3438,8 +3461,7 @@
       "DeviceRouterTokenRequest": {
         "properties": {
           "device_id": {
-            "maxLength": 128,
-            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]{8,128}$",
             "title": "Device Id",
             "type": "string"
           },
@@ -4601,6 +4623,11 @@
       },
       "McpAuthorizeApproveRequest": {
         "properties": {
+          "all_devices": {
+            "default": false,
+            "title": "All Devices",
+            "type": "boolean"
+          },
           "client_id": {
             "title": "Client Id",
             "type": "string"
@@ -5111,6 +5138,17 @@
               }
             ],
             "title": "Client Id"
+          },
+          "discovery_ok": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovery Ok"
           },
           "end_session_endpoint": {
             "anyOf": [
@@ -5972,8 +6010,7 @@
             "title": "Device Color"
           },
           "device_id": {
-            "maxLength": 128,
-            "minLength": 1,
+            "pattern": "^[A-Za-z0-9_-]{8,128}$",
             "title": "Device Id",
             "type": "string"
           },
@@ -6461,8 +6498,7 @@
           "device_id": {
             "anyOf": [
               {
-                "maxLength": 128,
-                "minLength": 8,
+                "pattern": "^[A-Za-z0-9_-]{8,128}$",
                 "type": "string"
               },
               {
@@ -10603,6 +10639,24 @@
     "/auth/device/start": {
       "post": {
         "operationId": "device_auth_start_auth_device_start_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -10692,6 +10746,24 @@
     "/auth/logout": {
       "post": {
         "operationId": "logout_auth_logout_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -10725,6 +10797,56 @@
           }
         },
         "summary": "Logout",
+        "tags": [
+          "auth"
+        ]
+      }
+    },
+    "/auth/logout-all": {
+      "post": {
+        "description": "Sign out every device of the calling account (revokes all refresh + access tokens).",
+        "operationId": "logout_all_auth_logout_all_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "authorization",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Logout All",
         "tags": [
           "auth"
         ]

@@ -4,12 +4,13 @@ import httpx
 
 from aa_control.core.models import PresenceReport
 from aa_control.core.utc import utc_now_iso
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 
 async def _register(client: httpx.AsyncClient, email: str) -> dict:
     resp = await client.post(
         "/auth/register",
-        json={"email": email, "password": "password-1234", "display_name": email.split("@")[0]},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": "password-1234", "display_name": email.split("@")[0]},
     )
     assert resp.status_code == 200
     return resp.json()
@@ -148,7 +149,7 @@ async def test_admin_console_management_analytics_and_announcements(app, http_cl
     # Public registration is now closed!
     closed_reg = await http_client.post(
         "/auth/register",
-        json={"email": "blocked@example.test", "password": "password-1234", "display_name": "Blocked"},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "blocked@example.test", "password": "password-1234", "display_name": "Blocked"},
     )
     assert closed_reg.status_code == 403
 

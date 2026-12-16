@@ -16,12 +16,13 @@ from aa_control.core.oidc import VerifiedOidcIdentity
 from aa_control.infra.db import schema
 from aa_control.infra.oidc import UpstreamOidcProfile, UpstreamOidcUserStatus
 from aa_control.infra.redis_store import MOBILE_LOGIN_PREFIX
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 
 async def _register(client: httpx.AsyncClient, email: str, password: str = "super-secret-123") -> dict:
     resp = await client.post(
         "/auth/register",
-        json={"email": email, "password": password, "display_name": email.split("@")[0]},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": password, "display_name": email.split("@")[0]},
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -380,12 +381,12 @@ class _StubOidcVerifier:
         self.banned = False
 
     async def public_config(self) -> OidcPublicConfig:
-        return OidcPublicConfig(issuer="https://account.agents-anywhere.com", client_id="aa-v3", scopes="openid email")
+        return OidcPublicConfig(issuer="https://account.aa.example.test", client_id="aa-v3", scopes="openid email")
 
     async def verify_token(self, token: str) -> VerifiedOidcIdentity:
         assert token == "oidc-web-jwt"
         return VerifiedOidcIdentity(
-            issuer="https://account.agents-anywhere.com",
+            issuer="https://account.aa.example.test",
             subject="oidc_mobile_u1",
             email="cloud@example.test",
             email_verified=True,
@@ -424,11 +425,13 @@ async def test_mobile_login_works_in_oidc_mode_and_blocks_banned_user_at_exchang
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         secret_key="oidc-mobile-login-secret",
+            registration_open=True,
+            bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         auth_mode="oidc",
         oidc_auth=OidcAuthConfig(
-            issuer="https://account.agents-anywhere.com",
+            issuer="https://account.aa.example.test",
             client_id="aa-v3",
-            status_sync_endpoint="https://account.agents-anywhere.com/internal/status",
+            status_sync_endpoint="https://account.aa.example.test/internal/status",
         ),
     )
     oidc_app = create_app(

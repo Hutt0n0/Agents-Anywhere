@@ -33,6 +33,7 @@ from aa_control.infra.push.webpush import (
     encrypt_aes128gcm,
     load_vapid_private_key,
 )
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 
 def _generate_p256_pair() -> tuple[ec.EllipticCurvePrivateKey, bytes, str, str]:
@@ -319,13 +320,13 @@ async def test_web_push_http_endpoints_dedup_ownership_and_410_autoclean(
             u1 = (
                 await client.post(
                     "/auth/register",
-                    json={"email": "u1@example.test", "password": "password-1234", "display_name": "U1"},
+                    json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "u1@example.test", "password": "password-1234", "display_name": "U1"},
                 )
             ).json()
             u2 = (
                 await client.post(
                     "/auth/register",
-                    json={"email": "u2@example.test", "password": "password-1234", "display_name": "U2"},
+                    json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "u2@example.test", "password": "password-1234", "display_name": "U2"},
                 )
             ).json()
             hdr1 = {"Authorization": f"Bearer {u1['access_token']}"}
@@ -465,7 +466,7 @@ async def test_rpc_register_client_push_token_enforces_authenticated_client_id(a
     reg = (
         await http_client.post(
             "/auth/register",
-            json={"email": "rpc-push@example.test", "password": "password-1234", "display_name": "RPC Push"},
+            json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "rpc-push@example.test", "password": "password-1234", "display_name": "RPC Push"},
         )
     ).json()
     uid = reg["user"]["id"]

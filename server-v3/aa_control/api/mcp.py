@@ -35,6 +35,8 @@ class McpAuthorizeApproveRequest(BaseModel):
     state: str | None = None
     scopes: list[str]
     device_ids: list[str] = Field(default_factory=list)
+    # P2-11: "every normal device" must be requested explicitly; an empty `device_ids` grants nothing.
+    all_devices: bool = False
 
 
 @router.get("/.well-known/oauth-protected-resource")
@@ -121,6 +123,7 @@ async def oauth_authorize_approve(
         code_challenge_method=payload.code_challenge_method,
         approved_scopes=payload.scopes,
         device_ids=payload.device_ids,
+        all_devices=payload.all_devices,
     )
     query: dict[str, str] = {"code": code}
     if payload.state:

@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import httpx
 
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
+
 
 async def _register(client: httpx.AsyncClient, email: str) -> dict:
     resp = await client.post(
         "/auth/register",
-        json={"email": email, "password": "password-1234", "display_name": email.split("@")[0]},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": "password-1234", "display_name": email.split("@")[0]},
     )
     assert resp.status_code == 200
     return resp.json()
@@ -92,7 +94,9 @@ async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_clien
         },
     )
     assert good_path_secret.status_code == 200
-    assert good_path_secret.json() == {"reject": False, "unchange": True}
+    # The ticket was consumed by `good_login` above: preview_ticket is single-use (P2-10), so the
+    # replay on the path-secret route must be rejected instead of opening a second tunnel.
+    assert good_path_secret.json() == {"reject": True, "reject_reason": "preview_ticket already used"}
 
     # NewProxy rejects non-http or mismatched subdomain, accepts exact match.
     bad_sub = await http_client.post(
@@ -208,11 +212,15 @@ async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_clien
     assert "Domain=" not in set_cookie
 
     # 3c. Caddy on-demand TLS ask endpoint allows active preview hosts and rejects unknown hosts.
-    tls_ok = await http_client.get(f"/internal/previews/tls-ask?domain={host_header}")
+    # The endpoint fails closed without the configured secret, so probes must authenticate.
+    tls_secret = "tls-ask-test-secret"
+    tls_ok = await http_client.get(f"/internal/previews/tls-ask?domain={host_header}&secret={tls_secret}")
     assert tls_ok.status_code == 200
-    tls_bad = await http_client.get("/internal/previews/tls-ask?domain=unknown.aa-preview.test")
+    tls_bad = await http_client.get(
+        f"/internal/previews/tls-ask?domain=unknown.aa-preview.test&secret={tls_secret}"
+    )
     assert tls_bad.status_code == 404
-    tls_root = await http_client.get("/internal/previews/tls-ask?domain=aa-preview.test")
+    tls_root = await http_client.get(f"/internal/previews/tls-ask?domain=aa-preview.test&secret={tls_secret}")
     assert tls_root.status_code == 404
 
     # 4. Admin grants member `allow_public = True`, member switches preview to public -> gateway adds X-Robots-Tag!
@@ -251,7 +259,9 @@ async def test_previews_policy_frps_plugin_and_host_only_gateway_auth(http_clien
         headers={**frps_hdr, "X-Forwarded-Host": host_header},
     )
     assert after_revoke.status_code == 404
-    tls_revoked = await http_client.get(f"/internal/previews/tls-ask?domain={host_header}")
+    tls_revoked = await http_client.get(
+        f"/internal/previews/tls-ask?domain={host_header}&secret={tls_secret}"
+    )
     assert tls_revoked.status_code == 404
 
 

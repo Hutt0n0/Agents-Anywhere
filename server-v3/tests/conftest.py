@@ -23,6 +23,10 @@ from aa_control.infra.db.schema import metadata
 from aa_control.infra.push import PushDeliveryEnvelope
 from aa_control.infra.router_pool import OpenedRouterTunnel
 
+# P0-1: an empty deployment may only create its first (admin) account when a server-side setup token
+# is configured and presented, so every test that bootstraps via `/auth/register` must send this.
+TEST_BOOTSTRAP_SETUP_TOKEN = "test-bootstrap-setup-token-0123456789abcdef"
+
 
 @dataclass
 class RecordedCall:
@@ -271,9 +275,16 @@ def settings() -> ControlSettings:
     return ControlSettings(
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
-        secret_key="test-control-secret-key",
+        secret_key="test-control-secret-key-0123456789abcdef",
         public_origin="https://api.v3.example.test",
         web_origin="https://v3.example.test",
+        # Open registration + a known setup token keep multi-user tests working under the new secure
+        # defaults (`registration_open` now defaults to False, bootstrap requires a setup token).
+        registration_open=True,
+        # Device sharing is off by default (solo deployments); the sharing suite opts back in here so
+        # its existing invitation/tunnel flows still run against the "feature present" configuration.
+        device_sharing_enabled=True,
+        bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         password_iterations=1_000,
         fanout_timeout_seconds=0.5,
         device_flow_min_poll_interval_seconds=0,
@@ -285,6 +296,7 @@ def settings() -> ControlSettings:
             domain="aa-preview.test",
             frp_server_addr="frp.aa-preview.test:7000",
             frp_plugin_secret="frps-test-secret",
+            tls_ask_secret="tls-ask-test-secret",
             default_allow_private=True,
             default_allow_public=False,
             default_max_active=2,

@@ -10,7 +10,7 @@ from aa_control.core.config import TokensAnywhereConfig
 
 @dataclass(frozen=True)
 class TokensRefreshResult:
-    status: Literal["refreshed", "invalid_grant", "transient_error"]
+    status: Literal["refreshed", "invalid_grant", "transient_error", "not_configured"]
     refresh_token: str | None = None
     access_token: str | None = None
 
@@ -34,7 +34,12 @@ class TokensAnywhereClientPort(Protocol):
 
 
 class HttpTokensAnywhereClient:
-    """Async HTTP client for Tokens Anywhere OAuth refresh & revocation (RFC 7009)."""
+    """Async HTTP client for Tokens Anywhere OAuth refresh & revocation (RFC 7009).
+
+    Tokens Anywhere is self-hosted: when neither the stored connection nor the deployment
+    configuration names a site, every method becomes a no-op instead of contacting a
+    built-in default host.
+    """
 
     def __init__(
         self,
@@ -63,6 +68,9 @@ class HttpTokensAnywhereClient:
         base_url: str | None = None,
     ) -> TokensRefreshResult:
         target = (base_url or self._cfg.base_url).strip().rstrip("/")
+        if not target:
+            # No Tokens Anywhere site configured on this deployment: never fall back to one.
+            return TokensRefreshResult(status="not_configured")
         form = {
             **self._base_form(),
             "grant_type": "refresh_token",
@@ -106,6 +114,9 @@ class HttpTokensAnywhereClient:
     ) -> bool:
         """Best-effort RFC 7009 revocation; withdrawing the grant deletes its managed Key on Tokens."""
         target = (base_url or self._cfg.base_url).strip().rstrip("/")
+        if not target:
+            # No Tokens Anywhere site configured on this deployment: nothing to revoke upstream.
+            return False
         form = {
             **self._base_form(),
             "token": token,

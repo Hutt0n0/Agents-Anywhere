@@ -45,6 +45,7 @@ from aa_control.core.models import (
 )
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.router_pool import MeshCallRouterPool
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 
 class _SessionsOut(BaseModel):
@@ -200,6 +201,8 @@ async def test_real_meshcall_v05_router_end_to_end(tmp_path: Path, db_engine, re
             database_url="sqlite+aiosqlite:///:memory:",
             redis_url="redis://localhost:6379/0",
             secret_key="e2e-secret-key",
+                registration_open=True,
+                bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
             public_origin="https://api.v3.example.test",
             web_origin="https://v3.example.test",
             password_iterations=1_000,
@@ -237,7 +240,7 @@ async def test_real_meshcall_v05_router_end_to_end(tmp_path: Path, db_engine, re
                 reg_user = (
                     await http.post(
                         "/auth/register",
-                        json={"email": "e2e@example.test", "password": "password-1234", "display_name": "E2E"},
+                        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "e2e@example.test", "password": "password-1234", "display_name": "E2E"},
                     )
                 ).json()
                 hdr = {"Authorization": f"Bearer {reg_user['access_token']}"}

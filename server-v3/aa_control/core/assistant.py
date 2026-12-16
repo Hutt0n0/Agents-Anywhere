@@ -22,8 +22,12 @@ DEFAULT_MAX_PROVIDER_CIPHERTEXT_BYTES = 64 * 1024
 DEFAULT_MAX_ENCRYPTED_META_BYTES = 16 * 1024
 DEFAULT_SSE_HEARTBEAT_SECONDS = 25.0
 DEFAULT_MAX_SSE_CONNECTIONS_PER_USER = 16
-DEFAULT_TOKENS_URL = "https://tokens-anywhere.com"
-DEFAULT_TOKENS_CLIENT_ID = "agents-anywhere"
+# Tokens Anywhere is self-hosted and therefore has no built-in default site: a deployment
+# must configure AA_CONTROL_TOKENS_URL / AA_CONTROL_TOKENS_CLIENT_ID explicitly. While these
+# stay empty the managed-key capability is disabled and the server never falls back to any
+# official or vendor-operated site.
+DEFAULT_TOKENS_URL = ""
+DEFAULT_TOKENS_CLIENT_ID = ""
 DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS = 30 * DAY_SECONDS
 
 CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")

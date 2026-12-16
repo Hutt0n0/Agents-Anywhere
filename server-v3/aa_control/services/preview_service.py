@@ -476,7 +476,15 @@ class PreviewService:
             owner = await self._repo.get_user_by_id(row.user_id)
             if owner is None or owner.disabled:
                 return {"reject": True, "reject_reason": "account disabled"}
-            await self._repo.mark_preview_ticket_used(row.id)
+            # P2-10: the ticket is single-use. The conditional UPDATE returns False when another frps
+            # login already consumed it, which used to be discarded — allowing an unlimited replay of a
+            # leaked preview_ticket for the lifetime of the slot.
+            marked = await self._repo.mark_preview_ticket_used(row.id)
+            if not marked:
+                logger.warning(
+                    "preview login rejected: preview_ticket already used preview_id={}", row.id
+                )
+                return {"reject": True, "reject_reason": "preview_ticket already used"}
             return {"reject": False, "unchange": True}
 
         if op == "NewProxy":

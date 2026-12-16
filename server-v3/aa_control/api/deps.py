@@ -187,4 +187,9 @@ def public_origin(request: Request) -> str:
     configured = request.app.state.settings.public_origin
     if configured:
         return configured.rstrip("/")
-    return str(request.base_url).rstrip("/")
+    # Never derive this from `request.base_url`: the Host header is attacker-controlled and this
+    # value ends up inside device-flow verification links and the MCP OAuth issuer. `from_env`
+    # already rejects an empty value; fail loudly here too instead of trusting the request.
+    raise RuntimeError(
+        "AA_CONTROL_PUBLIC_ORIGIN is not configured; refusing to build absolute URLs from the Host header"
+    )

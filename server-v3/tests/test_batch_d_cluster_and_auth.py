@@ -35,13 +35,13 @@ from aa_control.infra.redis_store import RedisControlStore
 from aa_control.infra.router_pool import MeshCallRouterPool
 from aa_control.services.auth_service import AuthService
 from aa_control.services.preview_service import PreviewCleanupWorker
-from tests.conftest import FakeRouterPool
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN, FakeRouterPool
 
 
 async def _register(client: httpx.AsyncClient, email: str) -> dict[str, Any]:
     resp = await client.post(
         "/auth/register",
-        json={"email": email, "password": "password-1234", "display_name": email.split("@")[0]},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": "password-1234", "display_name": email.split("@")[0]},
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -73,6 +73,8 @@ async def test_oauth_start_and_callback_require_single_use_matching_state(
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         secret_key="oauth-state-test-secret",
+            registration_open=True,
+            bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         public_origin="https://api.v3.example.test",
         web_origin="https://v3.example.test",
         auth_mode="local",
@@ -208,6 +210,7 @@ async def test_device_flow_cas_prevents_double_claim_and_poll_clobber(
 
 
 async def test_auth_and_tls_ask_and_mcp_endpoints_enforce_rate_limits(
+    app: Any,
     http_client: httpx.AsyncClient,
 ) -> None:
     await _register(http_client, "rl@example.test")
@@ -237,9 +240,13 @@ async def test_auth_and_tls_ask_and_mcp_endpoints_enforce_rate_limits(
     assert got_mcp_429, "expected 429 rate limit on repeated /oauth/register calls"
 
     # /internal/previews/tls-ask rate limit (120/min)
+    # The endpoint fails closed without a configured secret, so the rate limiter is only reachable
+    # for authenticated probes; conftest configures `tls-ask-test-secret` for this reason.
     got_tls_429 = False
     for i in range(125):
-        res = await http_client.get(f"/internal/previews/tls-ask?domain=p-{i}.aa-preview.test")
+        res = await http_client.get(
+            f"/internal/previews/tls-ask?domain=p-{i}.aa-preview.test&secret=tls-ask-test-secret"
+        )
         if res.status_code == 429:
             got_tls_429 = True
             break
@@ -329,6 +336,8 @@ async def test_preview_internal_secret_fails_closed_cleanup_and_disabled_owner(
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         secret_key="preview-fail-closed-secret",
+            registration_open=True,
+            bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         previews=PreviewConfig(
             enabled=True,
             domain="aa-preview.test",
@@ -563,6 +572,8 @@ async def test_multi_worker_oidc_profile_sync_marker_shared_in_redis(
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         secret_key="oidc-multi-worker-secret",
+            registration_open=True,
+            bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         auth_mode="oidc",
         oidc_auth=OidcAuthConfig(
             issuer="https://id.example.test",

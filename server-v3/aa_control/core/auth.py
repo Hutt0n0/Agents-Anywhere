@@ -31,30 +31,118 @@ def normalize_device_user_code(raw: str) -> str | None:
     return f"{cleaned[:4]}-{cleaned[4:]}"
 
 
-def hash_password(password: str, *, salt: str | None = None, iterations: int = 120_000) -> str:
-    """Hash password with PBKDF2-HMAC-SHA256 in exact v2 format for seamless 3.0 migration."""
+# ---------------------------------------------------------------------------
+# Password hashing (PBKDF2-HMAC-SHA256)
+# ---------------------------------------------------------------------------
+
+PASSWORD_ALGORITHM = "pbkdf2_sha256"
+
+#: Work factor for every *new* password hash. OWASP's 2023 guidance for PBKDF2-HMAC-SHA256 is
+#: 600 000 iterations; the previous 120 000 default made offline cracking far cheaper.
+DEFAULT_PASSWORD_ITERATIONS = 600_000
+
+#: Work factor of the legacy 3-field record format ``pbkdf2_sha256$<salt>$<digest>`` that v2
+#: deployments used and that this server still has to verify after an in-place upgrade.
+LEGACY_PASSWORD_ITERATIONS = 120_000
+
+#: Bounds accepted for ``AA_CONTROL_PASSWORD_ITERATIONS``. The lower bound is deliberately below
+#: the recommended target so an existing deployment that raised the value (but stayed under 600k)
+#: keeps verifying its stored hashes; anything under 100k is treated as a misconfiguration.
+MIN_PASSWORD_ITERATIONS = 100_000
+MAX_PASSWORD_ITERATIONS = 4_000_000
+
+
+@dataclass(frozen=True)
+class PasswordHash:
+    """Parsed PBKDF2 record: ``pbkdf2_sha256$<iterations>$<salt>$<digest>`` (v3) or the 3-field v2 form."""
+
+    iterations: int
+    salt: str
+    digest: str
+    legacy: bool
+
+
+def hash_password(password: str, *, salt: str | None = None, iterations: int | None = None) -> str:
+    """Hash a password as ``pbkdf2_sha256$<iterations>$<salt>$<digest>``.
+
+    The iteration count is part of the record, so raising ``AA_CONTROL_PASSWORD_ITERATIONS`` never
+    invalidates existing passwords: old records keep verifying with their own work factor until the
+    next successful login rehashes them (see :func:`password_hash_needs_rehash`).
+    """
+    effective = int(iterations) if iterations is not None else DEFAULT_PASSWORD_ITERATIONS
+    if effective <= 0:
+        raise ValueError("password hash iterations must be positive")
     salt = salt or secrets.token_urlsafe(16)
-    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), iterations)
-    return f"pbkdf2_sha256${salt}${_b64_bytes(digest)}"
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt.encode("utf-8"), effective)
+    return f"{PASSWORD_ALGORITHM}${effective}${salt}${_b64_bytes(digest)}"
+
+
+def parse_password_hash(stored: str) -> PasswordHash | None:
+    """Split a stored record into algorithm parameters, tolerating both the v2 and v3 layouts."""
+    parts = stored.split("$")
+    if len(parts) == 3 and parts[0] == PASSWORD_ALGORITHM:
+        # Legacy v2/v3 record: no iteration count, always produced with LEGACY_PASSWORD_ITERATIONS.
+        if not parts[1] or not parts[2]:
+            return None
+        return PasswordHash(
+            iterations=LEGACY_PASSWORD_ITERATIONS,
+            salt=parts[1],
+            digest=parts[2],
+            legacy=True,
+        )
+    if len(parts) == 4 and parts[0] == PASSWORD_ALGORITHM:
+        try:
+            iterations = int(parts[1])
+        except ValueError:
+            return None
+        if iterations <= 0 or not parts[2] or not parts[3]:
+            return None
+        return PasswordHash(iterations=iterations, salt=parts[2], digest=parts[3], legacy=False)
+    return None
 
 
 def password_salt(stored: str) -> str | None:
-    try:
-        algorithm, salt, _expected = stored.split("$", 2)
-    except ValueError:
-        return None
-    return salt if algorithm == "pbkdf2_sha256" and salt else None
+    parsed = parse_password_hash(stored)
+    return parsed.salt if parsed is not None else None
 
 
-def verify_password(password: str, stored: str, *, iterations: int = 120_000) -> bool:
-    try:
-        algorithm, salt, expected = stored.split("$", 2)
-    except ValueError:
+def password_hash_needs_rehash(stored: str, *, target_iterations: int) -> bool:
+    """True when a successfully verified record should be rewritten at the current work factor."""
+    parsed = parse_password_hash(stored)
+    if parsed is None:
+        # Unknown algorithm: never silently replace something we cannot verify.
         return False
-    if algorithm != "pbkdf2_sha256":
+    return parsed.legacy or parsed.iterations < int(target_iterations)
+
+
+def verify_password(password: str, stored: str, *, iterations: int | None = None) -> bool:
+    """Verify ``password`` against a stored record of either layout.
+
+    ``iterations`` is only a *fallback candidate* for the legacy 3-field layout, whose work factor
+    was not recorded. A deployment that historically used a non-default value keeps working because
+    both the configured value and :data:`LEGACY_PASSWORD_ITERATIONS` are tried.
+    """
+    parsed = parse_password_hash(stored)
+    if parsed is None:
         return False
-    actual = hash_password(password, salt=salt, iterations=iterations).split("$", 2)[2]
-    return hmac.compare_digest(actual, expected)
+    if not parsed.legacy:
+        candidates = (parsed.iterations,)
+    else:
+        preferred = int(iterations) if iterations is not None else LEGACY_PASSWORD_ITERATIONS
+        candidates = (
+            (preferred,)
+            if preferred == LEGACY_PASSWORD_ITERATIONS
+            else (preferred, LEGACY_PASSWORD_ITERATIONS)
+        )
+    encoded = password.encode("utf-8")
+    salt = parsed.salt.encode("utf-8")
+    for candidate in candidates:
+        if candidate <= 0:
+            continue
+        actual = _b64_bytes(hashlib.pbkdf2_hmac("sha256", encoded, salt, candidate))
+        if hmac.compare_digest(actual, parsed.digest):
+            return True
+    return False
 
 
 def hash_secret_digest(raw_secret: str) -> str:
@@ -78,7 +166,17 @@ def create_access_token(
     token_type: str = "user",
     access_level: AccessLevel = "full",
     extra: dict[str, Any] | None = None,
+    jti: str | None = None,
+    token_version: int = 0,
 ) -> str:
+    """Mint a self-signed HS256 access token.
+
+    ``jti`` names this single token so a logout can deny exactly it (Redis deny-list), and ``ver``
+    carries the user's ``token_version`` so a global sign-out (or an admin disabling the account)
+    invalidates every token issued before the counter was bumped. Tokens minted before these claims
+    existed have neither: they are treated as version 0 and cannot be revoked individually, which
+    is exactly their remaining (bounded) lifetime.
+    """
     header = {"alg": "HS256", "typ": "JWT"}
     payload: dict[str, Any] = {
         "sub": user_id,
@@ -86,12 +184,35 @@ def create_access_token(
         "lvl": access_level,
         "iat": int(time.time()),
         "exp": int(time.time()) + expires_in,
+        "jti": jti or secrets.token_urlsafe(16),
+        "ver": int(token_version),
     }
     if extra:
         payload.update(extra)
     signing_input = f"{_b64_json(header)}.{_b64_json(payload)}"
     sig = _b64_bytes(hmac.new(secret_key.encode("utf-8"), signing_input.encode("utf-8"), hashlib.sha256).digest())
     return f"{signing_input}.{sig}"
+
+
+def access_token_remaining_ttl(payload: dict[str, Any], *, now: float | None = None) -> int:
+    """Seconds left before ``payload`` expires (never negative); 0 means already expired."""
+    try:
+        expires_at = int(payload.get("exp") or 0)
+    except (TypeError, ValueError):
+        return 0
+    remaining = expires_at - int(now if now is not None else time.time())
+    return remaining if remaining > 0 else 0
+
+
+def access_token_version(payload: dict[str, Any]) -> int:
+    """Read the ``ver`` claim, treating a pre-upgrade token without one as version 0."""
+    raw = payload.get("ver", 0)
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        try:
+            return int(raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            return 0
+    return raw
 
 
 def verify_access_token(

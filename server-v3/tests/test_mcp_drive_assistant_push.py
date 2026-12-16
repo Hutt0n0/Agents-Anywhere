@@ -10,6 +10,7 @@ from aa_control.core.models import (
 )
 from aa_control.core.push import ENCRYPTED_PUSH_TITLE, GENERIC_ENCRYPTED_ALERTS
 from aa_control.core.utc import utc_now_iso
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 
 def _pkce_pair() -> tuple[str, str]:
@@ -22,7 +23,7 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     u = (
         await http_client.post(
             "/auth/register",
-            json={"email": "mcp@example.test", "password": "password-1234", "display_name": "MCP"},
+            json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "mcp@example.test", "password": "password-1234", "display_name": "MCP"},
         )
     ).json()
     hdr = {"Authorization": f"Bearer {u['access_token']}"}
@@ -68,12 +69,12 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
     reg = (
         await http_client.post(
             "/oauth/register",
-            json={"client_name": "Orches", "redirect_uris": ["https://agents-anywhere.local/cb"]},
+            json={"client_name": "Orches", "redirect_uris": ["https://aa.example.test/cb"]},
         )
     ).json()
     preview = (
         await http_client.get(
-            f"/oauth/authorize?client_id={reg['client_id']}&redirect_uri=https://agents-anywhere.local/cb&scope=devices:read+sessions:read+approvals:answer",
+            f"/oauth/authorize?client_id={reg['client_id']}&redirect_uri=https://aa.example.test/cb&scope=devices:read+sessions:read+approvals:answer",
             headers=hdr,
         )
     ).json()
@@ -87,7 +88,7 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
         "/oauth/authorize",
         json={
             "client_id": reg["client_id"],
-            "redirect_uri": "https://agents-anywhere.local/cb",
+            "redirect_uri": "https://aa.example.test/cb",
             "code_challenge": challenge,
             "code_challenge_method": "S256",
             "scopes": ["devices:read", "sessions:read"],
@@ -103,7 +104,7 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
             "/oauth/authorize",
             json={
                 "client_id": reg["client_id"],
-                "redirect_uri": "https://agents-anywhere.local/cb",
+                "redirect_uri": "https://aa.example.test/cb",
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
                 "scopes": ["devices:read", "sessions:read", "sessions:write"],
@@ -119,7 +120,7 @@ async def test_mcp_oauth_uses_aap_v1_sessions_with_mcp_caller_metadata(app, http
                 "grant_type": "authorization_code",
                 "client_id": reg["client_id"],
                 "code": approved["code"],
-                "redirect_uri": "https://agents-anywhere.local/cb",
+                "redirect_uri": "https://aa.example.test/cb",
                 "code_verifier": verifier,
             },
         )
@@ -512,7 +513,7 @@ async def test_assistant_sync_tokens_no_store_and_encrypted_push_redline(app, ht
     u = (
         await http_client.post(
             "/auth/register",
-            json={"email": "orches@example.test", "password": "password-1234", "display_name": "Orches"},
+            json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "orches@example.test", "password": "password-1234", "display_name": "Orches"},
         )
     ).json()
     uid = u["user"]["id"]
@@ -688,7 +689,7 @@ async def test_mcp_files_drive_shell_and_terminals(settings, db_engine, redis_cl
         u = (
             await client.post(
                 "/auth/register",
-                json={"email": "mcp-ext@example.test", "password": "password-1234", "display_name": "Ext"},
+                json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "mcp-ext@example.test", "password": "password-1234", "display_name": "Ext"},
             )
         ).json()
         hdr = {"Authorization": f"Bearer {u['access_token']}"}
@@ -861,6 +862,10 @@ async def test_assistant_tokens_multisite_and_revoke_target(
     from aa_control.core.config import TokensAnywhereConfig
     from aa_control.infra.tokens_client import TokensRefreshResult
 
+    # Two self-hosted sites the deployment explicitly allows; there is no built-in default site.
+    primary_site = "https://tokens-a.aa.example.test"
+    secondary_site = "https://tokens-b.aa.example.test"
+
     calls: list[tuple[str, str | None]] = []
 
     class RecordingTokensClient:
@@ -882,9 +887,9 @@ async def test_assistant_tokens_multisite_and_revoke_target(
         assistant=replace(
             settings.assistant,
             tokens=TokensAnywhereConfig(
-                base_url="https://tokens-anywhere.com",
-                allowed_urls=("https://tokens-anywhere.com", "https://tokens-anywhere.cn"),
-                client_id="aa-web",
+                base_url=primary_site,
+                allowed_urls=(primary_site, secondary_site),
+                client_id="aa-control-plane",
             ),
         ),
     )
@@ -905,18 +910,19 @@ async def test_assistant_tokens_multisite_and_revoke_target(
         reg = (
             await client.post(
                 "/auth/register",
-                json={"email": "multi@example.com", "password": "password-1234", "display_name": "Multi"},
+                json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "multi@example.com", "password": "password-1234", "display_name": "Multi"},
             )
         ).json()
         hdr = {"Authorization": f"Bearer {reg['access_token']}"}
 
         initial = (await client.get("/assistant/tokens", headers=hdr)).json()
         assert initial["connected"] is False
-        assert initial["client_id"] == "aa-web"
-        assert initial["tokens_url"] == "https://tokens-anywhere.com"
+        assert initial["configured"] is True
+        assert initial["client_id"] == "aa-control-plane"
+        assert initial["tokens_url"] == primary_site
         assert initial["available_sites"] == [
-            "https://tokens-anywhere.com",
-            "https://tokens-anywhere.cn",
+            primary_site,
+            secondary_site,
         ]
 
         # Reject arbitrary unlisted URLs (SSRF guard).
@@ -927,32 +933,68 @@ async def test_assistant_tokens_multisite_and_revoke_target(
         )
         assert bad.status_code == 422
 
-        # Connect specifically to China site (.cn) and confirm persisted tokens_url + revoke routing.
+        # Connect specifically to the secondary site and confirm persisted tokens_url + revoke routing.
         saved = await client.put(
             "/assistant/tokens",
             json={
-                "key": "sk-cn-1234567890abcdef",
-                "refresh": "ta_rt_cn_initial",
-                "tokens_url": "https://tokens-anywhere.cn/",
+                "key": "sk-b-1234567890abcdef",
+                "refresh": "ta_rt_b_initial",
+                "tokens_url": f"{secondary_site}/",
             },
             headers=hdr,
         )
         assert saved.status_code == 200
         body = saved.json()
         assert body["connected"] is True
-        assert body["tokens_url"] == "https://tokens-anywhere.cn"
+        assert body["configured"] is True
+        assert body["tokens_url"] == secondary_site
         assert body["available_sites"] == [
-            "https://tokens-anywhere.com",
-            "https://tokens-anywhere.cn",
+            primary_site,
+            secondary_site,
         ]
 
         fetched = (await client.get("/assistant/tokens", headers=hdr)).json()
-        assert fetched["tokens_url"] == "https://tokens-anywhere.cn"
+        assert fetched["tokens_url"] == secondary_site
 
         deleted = await client.delete("/assistant/tokens", headers=hdr)
         assert deleted.status_code == 200
         assert deleted.json()["removed"] is True
-        assert ("revoke", "https://tokens-anywhere.cn") in calls
+        assert ("revoke", secondary_site) in calls
+
+
+async def test_assistant_tokens_unavailable_when_not_configured(http_client) -> None:
+    """Default configuration is empty: the capability is reported unavailable, not pointed at a vendor site."""
+    u = (
+        await http_client.post(
+            "/auth/register",
+            json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "no-tokens@example.test", "password": "password-1234", "display_name": "NoTokens"},
+        )
+    ).json()
+    hdr = {"Authorization": f"Bearer {u['access_token']}"}
+
+    view = (await http_client.get("/assistant/tokens", headers=hdr)).json()
+    assert view["configured"] is False
+    assert view["connected"] is False
+    assert view["tokens_url"] == ""
+    assert view["client_id"] == ""
+    assert view["available_sites"] == []
+    assert "not configured" in (view["hint"] or "")
+
+    put = await http_client.put(
+        "/assistant/tokens",
+        json={"key": "sk-test-1234567890"},
+        headers=hdr,
+    )
+    assert put.status_code == 503
+    assert put.json()["code"] == "tokens_not_configured"
+
+    overrides = await http_client.put(
+        "/assistant/tokens/overrides",
+        json={"models": {}},
+        headers=hdr,
+    )
+    assert overrides.status_code == 503
+    assert overrides.json()["code"] == "tokens_not_configured"
 
 
 def test_drive_policy_default_2g_and_max_file_follows_user_quota() -> None:

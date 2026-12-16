@@ -104,11 +104,24 @@ class PlatformPushProvider:
             await self._web_push.close()
 
 
-def build_push_provider(config: PushConfig) -> PlatformPushProvider:
+def build_push_provider(
+    config: PushConfig,
+    *,
+    web_push_allow_private_egress: bool = False,
+    web_push_allowed_hosts: tuple[str, ...] = (),
+) -> PlatformPushProvider:
     """Create platform senders from configuration and log which ones are active."""
     jpush = JPushSender(config.jpush) if config.jpush is not None else None
     apns = ApnsSender(config.apns) if config.apns is not None else None
-    web_push = WebPushSender(config.web_push) if config.web_push is not None else None
+    web_push = (
+        WebPushSender(
+            config.web_push,
+            allow_private_egress=web_push_allow_private_egress,
+            allowed_egress_hosts=web_push_allowed_hosts,
+        )
+        if config.web_push is not None
+        else None
+    )
     provider = PlatformPushProvider(
         jpush=jpush,
         apns=apns,

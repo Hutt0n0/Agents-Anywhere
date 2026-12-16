@@ -171,10 +171,16 @@ async def internal_preview_tls_ask(
 ) -> Response:
     """Caddy on-demand TLS check: allow cert issuance strictly for active preview subdomains."""
     expected_tls_secret = request.app.state.settings.previews.tls_ask_secret
-    if expected_tls_secret:
-        provided = x_aa_preview_secret or secret
-        if not provided or not hmac.compare_digest(provided, expected_tls_secret):
-            raise ForbiddenError("invalid internal tls-ask secret", code="invalid_plugin_secret")
+    # Fail closed like the sibling `/internal/previews/*` endpoints do. Skipping the check when no
+    # secret is configured left an unauthenticated endpoint that reveals whether a preview subdomain
+    # is active and drives the certificate-issuance path.
+    if not expected_tls_secret:
+        raise ForbiddenError(
+            "preview tls-ask secret is not configured", code="plugin_secret_unconfigured"
+        )
+    provided = x_aa_preview_secret or secret
+    if not provided or not hmac.compare_digest(provided, expected_tls_secret):
+        raise ForbiddenError("invalid internal tls-ask secret", code="invalid_plugin_secret")
     client_host = request.client.host if request.client else "unknown"
     allowed = await request.app.state.redis_store.check_rate_limit(
         bucket=f"preview-tls-ask:{client_host}",

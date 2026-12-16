@@ -4,7 +4,10 @@ import os
 
 import uvicorn
 
-DEFAULT_FORWARDED_ALLOW_IPS = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+# Only the loopback proxies by default. Trusting whole RFC1918 ranges let any peer inside those
+# ranges spoof `X-Forwarded-For`, which bypassed the per-IP login rate limit; a real reverse proxy
+# publishes its own address, so operators name it explicitly in AA_CONTROL_FORWARDED_ALLOW_IPS.
+DEFAULT_FORWARDED_ALLOW_IPS = "127.0.0.1,::1"
 
 
 def main() -> None:

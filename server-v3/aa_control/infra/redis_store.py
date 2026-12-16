@@ -39,6 +39,10 @@ MOBILE_LOGIN_PREFIX = "aa:v3:mlogin:"
 OAUTH_STATE_PREFIX = "aa:v3:oauth:state:"
 OIDC_PROFILE_SYNC_PREFIX = "aa:v3:oidc:synced:"
 PREVIEW_AUTH_CODE_PREFIX = "aa:v3:prvcode:"
+#: Single-session access-token revocations, keyed by the JWT ``jti`` claim. Entries expire with the
+#: token itself, so the set never grows beyond one access-token TTL (default 1 h) of logouts.
+ACCESS_TOKEN_DENY_PREFIX = "aa:v3:jwt:deny:"
+_DENYLIST_WARN_INTERVAL_SECONDS = 60.0
 PUSH_READY_KEY = "aa:v3:push:ready"
 PUSH_DELAYED_KEY = "aa:v3:push:delayed"
 PUSH_DEAD_KEY = "aa:v3:push:dead"
@@ -679,6 +683,10 @@ class DeviceFlowRecord:
     display_name: str | None = None
     role: str | None = None
     plan: str | None = None
+    # P2-12: who started the flow. A claim that does not match this binding is refused, so an
+    # unrelated account cannot attach its credentials to a session it did not initiate.
+    initiator_user_id: str | None = None
+    client_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -730,6 +738,7 @@ class RedisControlStore:
         self._digest_ttl = normal_digest_cache_ttl_seconds
         self._max_watch_streams_per_user = max(1, max_watch_streams_per_user)
         self._max_assistant_sse_per_user = max(1, max_assistant_sse_per_user)
+        self._denylist_degraded_at: float | None = None
 
     @property
     def client(self) -> Redis:
@@ -1336,6 +1345,62 @@ class RedisControlStore:
             await sub.close()
 
     # ------------------------------------------------------------------
+    # Access-token deny-list (single-session logout)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _access_token_deny_key(jti: str) -> str:
+        return f"{ACCESS_TOKEN_DENY_PREFIX}{jti}"
+
+    async def revoke_access_token(self, jti: str, *, ttl_seconds: int) -> bool:
+        """Deny one access token by ``jti`` until it would have expired anyway."""
+        if not jti:
+            return False
+        ttl = max(1, int(ttl_seconds))
+        try:
+            await self._redis.set(self._access_token_deny_key(jti), "1", ex=ttl)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            # Logout must not raise on a Redis blip: the refresh token is already revoked and the
+            # caller cannot do anything useful with the error. Report it instead.
+            logger.warning("access-token deny-list write failed for jti={}: {}", jti, exc)
+            return False
+
+    async def is_access_token_revoked(self, jti: str) -> bool:
+        """Check the deny-list; **fails open** when Redis is unavailable.
+
+        Every authenticated request pays this one ``EXISTS``. When Redis cannot answer, denying
+        *all* traffic would turn a cache outage into a full outage, so the caller degrades to the
+        remaining (DB-backed) ``token_version`` check. The warning is throttled to keep a Redis
+        outage from flooding the log at request rate.
+        """
+        if not jti:
+            return False
+        try:
+            return bool(await self._redis.exists(self._access_token_deny_key(jti)))
+        except Exception as exc:  # noqa: BLE001
+            self._warn_denylist_degraded(exc)
+            return False
+
+    @property
+    def denylist_degraded_at(self) -> float | None:
+        """Monotonic timestamp of the last deny-list degradation; ``None`` while Redis answers."""
+        return self._denylist_degraded_at
+
+    def _warn_denylist_degraded(self, exc: Exception) -> None:
+        now = time.monotonic()
+        last = self._denylist_degraded_at
+        if last is not None and now - last < _DENYLIST_WARN_INTERVAL_SECONDS:
+            self._denylist_degraded_at = last
+            return
+        self._denylist_degraded_at = now
+        logger.warning(
+            "access-token deny-list unavailable ({}); degrading to token_version checks only — "
+            "individually logged-out access tokens stay valid until they expire",
+            exc,
+        )
+
+    # ------------------------------------------------------------------
     # Fixed-window rate limiting
     # ------------------------------------------------------------------
 
@@ -1862,6 +1927,8 @@ def _encode_device_flow(record: DeviceFlowRecord) -> dict[str, Any]:
         "display_name": record.display_name,
         "role": record.role,
         "plan": record.plan,
+        "initiator_user_id": record.initiator_user_id,
+        "client_id": record.client_id,
     }
 
 
@@ -1888,6 +1955,10 @@ def _decode_device_flow(raw: Any) -> DeviceFlowRecord | None:
             display_name=str(data["display_name"]) if data.get("display_name") else None,
             role=str(data["role"]) if data.get("role") else None,
             plan=str(data["plan"]) if data.get("plan") else None,
+            initiator_user_id=(
+                str(data["initiator_user_id"]) if data.get("initiator_user_id") else None
+            ),
+            client_id=str(data["client_id"]) if data.get("client_id") else None,
         )
     except (ValueError, TypeError, KeyError):
         return None

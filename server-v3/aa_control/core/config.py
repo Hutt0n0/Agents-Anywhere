@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import ipaddress
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from aa_control.core.assistant import (
     DEFAULT_MAX_CONVERSATION_BYTES,
@@ -15,12 +18,220 @@ from aa_control.core.assistant import (
     DEFAULT_TOKENS_REFRESH_INTERVAL_SECONDS,
     DEFAULT_TOKENS_URL,
 )
+from aa_control.core.auth import (
+    DEFAULT_PASSWORD_ITERATIONS,
+    MAX_PASSWORD_ITERATIONS,
+    MIN_PASSWORD_ITERATIONS,
+)
 from aa_control.core.drive import DAY_SECONDS, MIB, DrivePolicyDefaults
 from aa_control.core.entitlements import EntitlementMap, sanitize_entitlements
 from aa_control.core.oidc import ALLOWED_OIDC_ALGORITHMS, DEFAULT_OIDC_ALGORITHMS
 from aa_control.core.previews import PreviewPolicyDefaults
 
 AuthMode = Literal["local", "oidc"]
+
+_log = logging.getLogger(__name__)
+
+# ---------------------------------------------------------------------------
+# Secret hygiene (P0-2)
+# ---------------------------------------------------------------------------
+
+#: Minimum length, in bytes, of ``AA_CONTROL_SECRET``. The value signs every access token, preview
+#: cookie and Tokens-envelope key, so a guessable key lets an attacker mint an admin session.
+MIN_SECRET_KEY_BYTES = 32
+
+#: Values that have shipped as built-in defaults or as documentation examples. None of them may be
+#: accepted in a real deployment.
+WEAK_SECRET_VALUES: frozenset[str] = frozenset(
+    {
+        "aa-control-dev-secret",
+        "change-me",
+        "changeme",
+        "change_me",
+        "secret",
+        "dev-secret",
+        "please-change-me",
+    }
+)
+
+#: Documentation placeholders (``docker/v3/.env.example`` ships ``change-me-…``). Any key that
+#: starts with one of these is a placeholder, not a secret.
+PLACEHOLDER_SECRET_PREFIXES: tuple[str, ...] = (
+    "change-me",
+    "change_me",
+    "changeme",
+    "replace-me",
+    "replace_me",
+    "your-secret",
+    "your_secret",
+    "please-change",
+    "todo",
+)
+
+
+def validate_control_secret(secret_key: str, *, source: str = "AA_CONTROL_SECRET") -> str:
+    """Reject missing, short, and well-known ``secret_key`` values.
+
+    Applied by :meth:`ControlSettings.from_env` (the "read configuration from the environment"
+    step) rather than by ``ControlSettings.__post_init__``: an embedding process or a test that
+    constructs settings programmatically supplies its own key and is responsible for it, while a
+    deployment boot path must never come up with a forgeable signing key.
+    """
+    if not secret_key or not secret_key.strip():
+        raise ValueError(
+            f"{source} must be set to a random value of at least {MIN_SECRET_KEY_BYTES} characters; "
+            "generate one with: python -c \"import secrets; print(secrets.token_urlsafe(48))\""
+        )
+    if len(secret_key.encode("utf-8")) < MIN_SECRET_KEY_BYTES:
+        raise ValueError(
+            f"{source} must be at least {MIN_SECRET_KEY_BYTES} bytes "
+            f"(got {len(secret_key.encode('utf-8'))}); every access token, preview cookie and "
+            "Tokens encryption key is derived from it"
+        )
+    normalized = secret_key.strip().lower()
+    if normalized in WEAK_SECRET_VALUES or any(
+        normalized.startswith(prefix) for prefix in PLACEHOLDER_SECRET_PREFIXES
+    ):
+        raise ValueError(
+            f"{source} is set to a built-in default or documentation placeholder and must be "
+            f"replaced with a random value of at least {MIN_SECRET_KEY_BYTES} characters"
+        )
+    return secret_key
+
+
+#: Work factor below which new password hashes are considered too cheap (M14). The hard floor is
+#: :data:`MIN_PASSWORD_ITERATIONS`; this is only a log warning so existing deployments keep booting.
+RECOMMENDED_PASSWORD_ITERATIONS = DEFAULT_PASSWORD_ITERATIONS
+
+
+def validate_password_iterations(value: int, *, source: str = "AA_CONTROL_PASSWORD_ITERATIONS") -> int:
+    """Bound the PBKDF2 work factor used for *new* password hashes (M14).
+
+    Deliberately not applied by ``ControlSettings.__post_init__``: an embedding process or a test
+    that constructs settings programmatically picks its own value (the suite uses 1 000 to stay
+    fast), while a deployment boot path must not accept a hash factor that makes the stored
+    passwords cheap to crack. Stored hashes are unaffected — they carry their own iteration count,
+    so raising this value never locks an existing account out.
+    """
+    effective = int(value)
+    if effective < MIN_PASSWORD_ITERATIONS:
+        raise ValueError(
+            f"{source} must be at least {MIN_PASSWORD_ITERATIONS} for new password hashes "
+            f"(got {effective}); values this low only apply to stored legacy hashes, which are "
+            "still verified with the work factor recorded in the record itself"
+        )
+    if effective > MAX_PASSWORD_ITERATIONS:
+        raise ValueError(
+            f"{source} must be at most {MAX_PASSWORD_ITERATIONS} (got {effective}); a larger value "
+            "only slows down every login without adding meaningful strength"
+        )
+    if effective < RECOMMENDED_PASSWORD_ITERATIONS:
+        _log.warning(
+            "%s=%d is below the recommended %d iterations for PBKDF2-HMAC-SHA256 (OWASP 2023); "
+            "new passwords are hashed with this weaker factor until it is raised",
+            source,
+            effective,
+            RECOMMENDED_PASSWORD_ITERATIONS,
+        )
+    return effective
+
+
+# ---------------------------------------------------------------------------
+# Router transport encryption (M20)
+# ---------------------------------------------------------------------------
+
+#: Schemes that transmit credentials and traffic in the clear.
+INSECURE_URL_SCHEMES: frozenset[str] = frozenset({"ws", "http"})
+SUPPORTED_URL_SCHEMES: frozenset[str] = frozenset({"ws", "wss", "http", "https"})
+
+#: Host names that are local by definition but are not IP literals.
+_LOCAL_HOSTNAMES: frozenset[str] = frozenset(
+    {
+        "localhost",
+        "localhost.localdomain",
+        "host.docker.internal",
+        "gateway.docker.internal",
+    }
+)
+
+#: Suffixes reserved for private networks: RFC 6762 ``.local`` (mDNS), Kubernetes
+#: ``*.svc.cluster.local``, and the private-use names ICANN set aside / that are never resolvable on
+#: the public DNS root. A publicly resolvable host name can never end with one of these.
+_PRIVATE_HOST_SUFFIXES: tuple[str, ...] = (
+    ".local",
+    ".localdomain",
+    ".internal",
+    ".lan",
+    ".home",
+    ".intranet",
+    ".svc",
+)
+
+
+def is_local_or_private_host(host: str) -> bool:
+    """Classify a URL host as loopback / private / container-internal.
+
+    A cleartext Router URL is only acceptable when it cannot leave the local machine or the private
+    network the control plane runs in:
+
+    * IP literals that are loopback, private (RFC 1918 / CGNAT), link-local, or unspecified;
+    * the well-known local names above;
+    * names under a private-use suffix (``.local``, ``.internal``, ``.lan``, ``.svc``, …), which
+      cannot be resolved from the public DNS root;
+    * single-label host names (``router``, ``meshcall-router``), which is exactly how Docker Compose
+      and Kubernetes name a service on an internal network — the official
+      ``docker/v3/compose.yml`` default is ``ws://router:8765`` and must keep working.
+
+    A dotted public host name (``ws://public.example.com``) is never accepted in cleartext.
+    """
+    cleaned = (host or "").strip().lower().rstrip(".")
+    if not cleaned:
+        return False
+    if cleaned in _LOCAL_HOSTNAMES:
+        return True
+    if any(cleaned.endswith(suffix) and len(cleaned) > len(suffix) for suffix in _PRIVATE_HOST_SUFFIXES):
+        return True
+    literal = cleaned.strip("[]")
+    try:
+        address = ipaddress.ip_address(literal)
+    except ValueError:
+        address = None
+    if address is not None:
+        return bool(
+            address.is_loopback
+            or address.is_private
+            or address.is_link_local
+            or address.is_unspecified
+        )
+    # No dot => a bare service / container name resolved on the private network.
+    return "." not in cleaned
+
+
+def validate_router_url(url: str, *, source: str = "AA_CONTROL_ROUTER_URL") -> str:
+    """Refuse a cleartext Router URL that points at anything but a local/private host (M20).
+
+    ``wss://`` and ``https://`` are accepted for any host. ``ws://`` and ``http://`` are only
+    accepted for loopback, private networks, and single-label service names, so the official
+    Compose deployment (``ws://router:8765``) keeps working while a deployment pointed at a public
+    host fails at startup instead of silently sending Router credentials in the clear.
+    """
+    cleaned = (url or "").strip()
+    if not cleaned:
+        raise ValueError(f"{source} must not be blank")
+    parsed = urlsplit(cleaned)
+    scheme = parsed.scheme.lower()
+    if scheme not in SUPPORTED_URL_SCHEMES:
+        raise ValueError(
+            f"{source} must be a ws://, wss://, http:// or https:// URL (got {cleaned!r})"
+        )
+    host = parsed.hostname or ""
+    if scheme in INSECURE_URL_SCHEMES and not is_local_or_private_host(host):
+        raise ValueError(
+            f"{source} uses cleartext {scheme}:// for host {host!r}, which is not loopback, a "
+            "private network, or a single-label container name; use wss:// (or https://) so Router "
+            "credentials and traffic are not transmitted in the clear"
+        )
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -237,7 +448,14 @@ class DriveConfig:
 
 @dataclass(frozen=True)
 class TokensAnywhereConfig:
-    """Tokens Anywhere managed API key reuse & auto-refresh configuration."""
+    """Tokens Anywhere managed API key reuse & auto-refresh configuration.
+
+    Both ``base_url`` and ``client_id`` default to the empty string: Tokens Anywhere is
+    self-hosted, so a deployment must point the control plane at its own instance through
+    ``AA_CONTROL_TOKENS_URL`` / ``AA_CONTROL_TOKENS_CLIENT_ID``. While unconfigured the
+    managed-key capability is disabled (``enabled`` is ``False``) and no outbound request
+    is ever attempted; there is deliberately no official-site fallback.
+    """
 
     base_url: str = DEFAULT_TOKENS_URL
     allowed_urls: tuple[str, ...] = ()
@@ -248,9 +466,14 @@ class TokensAnywhereConfig:
     request_timeout_seconds: float = 15.0
     refresh_lock_ttl_seconds: int = 30
 
+    @property
+    def enabled(self) -> bool:
+        """True only when the deployment explicitly configured a Tokens Anywhere site."""
+        return bool(self.base_url)
+
     def __post_init__(self) -> None:
         cleaned_url = self.base_url.strip().rstrip("/")
-        if not cleaned_url or not (cleaned_url.startswith("https://") or cleaned_url.startswith("http://")):
+        if cleaned_url and not (cleaned_url.startswith("https://") or cleaned_url.startswith("http://")):
             raise ValueError("Tokens Anywhere base_url must be a valid http(s) URL")
         object.__setattr__(self, "base_url", cleaned_url)
         normalized_allowed: list[str] = []
@@ -262,12 +485,27 @@ class TokensAnywhereConfig:
                 raise ValueError(f"Tokens Anywhere allowed_urls entry must be a valid http(s) URL: {raw!r}")
             if candidate not in normalized_allowed:
                 normalized_allowed.append(candidate)
-        if cleaned_url not in normalized_allowed:
+        if not cleaned_url and normalized_allowed:
+            # A site list without an explicit base URL selects its first entry.
+            cleaned_url = normalized_allowed[0]
+            object.__setattr__(self, "base_url", cleaned_url)
+        if cleaned_url and cleaned_url not in normalized_allowed:
             normalized_allowed.insert(0, cleaned_url)
         object.__setattr__(self, "allowed_urls", tuple(normalized_allowed))
         cleaned_client = self.client_id.strip()
-        if not cleaned_client:
-            raise ValueError("Tokens Anywhere client_id must be non-empty")
+        if cleaned_url and not cleaned_client:
+            raise ValueError(
+                "Tokens Anywhere client_id must be configured (AA_CONTROL_TOKENS_CLIENT_ID) "
+                "when a Tokens Anywhere site is configured"
+            )
+        if cleaned_client and not cleaned_url:
+            # Half a configuration is a mistake, not a valid disabled state: leaving `client_id` set
+            # while `enabled` is false made clients that only inspect `client_id` believe managed keys
+            # were available.
+            raise ValueError(
+                "Tokens Anywhere client_id was set without a site; also set AA_CONTROL_TOKENS_URL "
+                "(or the site list), or clear AA_CONTROL_TOKENS_CLIENT_ID"
+            )
         object.__setattr__(self, "client_id", cleaned_client)
         if self.refresh_interval_seconds < 60:
             raise ValueError("Tokens Anywhere refresh_interval_seconds must be >= 60")
@@ -458,8 +696,9 @@ class AnalyticsConfig:
 
 @dataclass(frozen=True)
 class ControlSettings:
-    database_url: str
-    redis_url: str
+    # P3-15: credentials live inside these URLs; keep them out of repr()/log lines.
+    database_url: str = field(repr=False)
+    redis_url: str = field(repr=False)
     secret_key: str = field(repr=False)
     public_origin: str = "http://127.0.0.1:8080"
     web_origin: str | None = None
@@ -473,7 +712,13 @@ class ControlSettings:
     push: PushConfig = field(default_factory=PushConfig)
     desktop_update: DesktopUpdateConfig = field(default_factory=DesktopUpdateConfig)
     analytics: AnalyticsConfig = field(default_factory=AnalyticsConfig)
-    registration_open: bool = True
+    # P2-13: a self-hosted instance must not accept account creation until the operator says so.
+    registration_open: bool = False
+    # Device sharing (invites, collaborator accounts, collaborator tunnels) is off by default: this
+    # control plane is meant for one person managing their own devices. The code stays in place and
+    # historical `device_shares` rows are kept, but a disabled switch makes every sharing endpoint
+    # answer `403 sharing_disabled` and refuses to mint collaborator tunnels.
+    device_sharing_enabled: bool = False
     bootstrap_setup_token: str | None = field(default=None, repr=False)
     access_token_ttl_seconds: int = 3600
     refresh_token_ttl_seconds: int = 60 * 60 * 24 * 30
@@ -499,8 +744,28 @@ class ControlSettings:
     push_dedup_window_seconds: int = 5
     mcp_access_token_ttl_seconds: int = 3600
     mcp_auth_code_ttl_seconds: int = 300
-    password_iterations: int = 120_000
-    cors_origins: tuple[str, ...] = ("*",)
+    #: PBKDF2-HMAC-SHA256 work factor for *new* password hashes (M14). Stored hashes carry their
+    #: own iteration count, so changing this only affects hashes written from now on.
+    password_iterations: int = DEFAULT_PASSWORD_ITERATIONS
+    # P1-7: request bodies above this are rejected with 413 before the body is buffered.
+    max_request_bytes: int = 8 * 1024 * 1024
+    # P2-9: JSON bodies nested deeper than this are rejected with 400 (the parsers recurse).
+    max_json_depth: int = 64
+    # P1-8: bound push fan-out so one device cannot flood every client of an account.
+    push_max_clients_per_user: int = 20
+    push_max_fanout_per_notification: int = 50
+    push_worker_concurrency: int = 4
+    # P1-6: Web Push endpoints are validated against private/metadata destinations at registration
+    # and again before every delivery. Operators who deliberately push to an internal endpoint
+    # (e.g. a self-hosted push gateway) opt out explicitly.
+    web_push_allow_private_egress: bool = False
+    web_push_egress_allow_hosts: tuple[str, ...] = ()
+    # P2-12: when enabled, a device-flow claim must match the flow's initiator binding.
+    device_flow_require_claim_binding: bool = False
+    # Empty = no cross-origin browser client, which matches a same-origin deployment (the default
+    # layout: web and control plane behind one reverse proxy). Reflecting every origin by default
+    # turned CORS into an allow-all; an explicit "*" is still possible but drops credentials.
+    cors_origins: tuple[str, ...] = ()
     oauth_provider: OAuthProviderConfig | None = None
     terms_url: str | None = None
     privacy_url: str | None = None
@@ -515,6 +780,17 @@ class ControlSettings:
         object.__setattr__(self, "web_origin", cleaned_web_origin)
         object.__setattr__(self, "terms_url", _clean_legal_url(self.terms_url, "terms_url"))
         object.__setattr__(self, "privacy_url", _clean_legal_url(self.privacy_url, "privacy_url"))
+        if self.max_request_bytes < 1024:
+            raise ValueError("max_request_bytes must be at least 1024 bytes")
+        if self.max_json_depth < 4:
+            raise ValueError("max_json_depth must be at least 4")
+        for name in (
+            "push_max_clients_per_user",
+            "push_max_fanout_per_notification",
+            "push_worker_concurrency",
+        ):
+            if getattr(self, name) < 1:
+                raise ValueError(f"{name} must be >= 1")
 
     @classmethod
     def from_env(cls) -> ControlSettings:
@@ -533,7 +809,20 @@ class ControlSettings:
             "AA_CONTROL_SECRET",
             os.environ.get("AGENT_SERVER_SECRET", "aa-control-dev-secret"),
         )
+        # P0-2: refuse to boot with a missing, short, or well-known signing key. Every access token,
+        # preview cookie and Tokens envelope key is derived from this value.
+        validate_control_secret(secret_key, source="AA_CONTROL_SECRET")
         public_origin = os.environ.get("AA_CONTROL_PUBLIC_ORIGIN", "http://127.0.0.1:8080").rstrip("/")
+        # Absolute URLs handed back to clients (device-flow verification links, MCP OAuth issuer,
+        # share invites) are built from this value. Falling back to the request `Host` header would
+        # let anyone who can reach the API rewrite those links to a host they control, so a blank
+        # value is a hard configuration error rather than a silent downgrade.
+        if not public_origin:
+            raise ValueError(
+                "AA_CONTROL_PUBLIC_ORIGIN must not be empty: it is used to build absolute links "
+                "(device sign-in, MCP OAuth). Set it to the externally reachable origin of this "
+                "control plane, for example https://agents.example.com"
+            )
         web_origin = os.environ.get("AA_CONTROL_WEB_ORIGIN", "").strip().rstrip("/") or None
         routers = _parse_routers_env()
         raw_auth_mode = os.environ.get("AA_CONTROL_AUTH_MODE", "local").strip().lower()
@@ -548,15 +837,24 @@ class ControlSettings:
         push = _parse_push_env()
         desktop_update = parse_desktop_update_env()
         analytics = _parse_analytics_env()
-        registration_open = _env_bool("AA_CONTROL_REGISTRATION_OPEN", default=True)
-        password_iterations = int(
-            os.environ.get(
-                "AA_CONTROL_PASSWORD_ITERATIONS",
-                os.environ.get("AGENT_SERVER_PASSWORD_ITERATIONS", "120000"),
+        # P2-13: registration is opt-in. An empty deployment bootstraps its first admin with a setup
+        # token; everyone else needs the operator to open registration (or an admin override row).
+        registration_open = _env_bool("AA_CONTROL_REGISTRATION_OPEN", default=False)
+        # Device sharing is opt-in: a solo deployment never wants a second account on its devices.
+        device_sharing_enabled = _env_bool("AA_CONTROL_DEVICE_SHARING_ENABLED", default=False)
+        password_iterations = validate_password_iterations(
+            int(
+                os.environ.get(
+                    "AA_CONTROL_PASSWORD_ITERATIONS",
+                    os.environ.get("AGENT_SERVER_PASSWORD_ITERATIONS", str(DEFAULT_PASSWORD_ITERATIONS)),
+                )
             )
         )
-        cors_raw = os.environ.get("AA_CONTROL_CORS_ORIGINS", "*")
-        cors_origins = tuple(item.strip() for item in cors_raw.split(",") if item.strip()) or ("*",)
+        # Empty means "no cross-origin browser client" — deny rather than reflect every origin.
+        # An explicit "*" is still honoured, but `app.py` drops credentials for it because browsers
+        # reject wildcard-with-credentials anyway and reflecting them is a CSRF foothold.
+        cors_raw = os.environ.get("AA_CONTROL_CORS_ORIGINS", "")
+        cors_origins = tuple(item.strip() for item in cors_raw.split(",") if item.strip())
         oauth_provider = _parse_oauth_provider_env()
         return cls(
             database_url=db_url,
@@ -575,6 +873,7 @@ class ControlSettings:
             desktop_update=desktop_update,
             analytics=analytics,
             registration_open=registration_open,
+            device_sharing_enabled=device_sharing_enabled,
             bootstrap_setup_token=os.environ.get("AA_CONTROL_SETUP_TOKEN") or None,
             access_token_ttl_seconds=int(os.environ.get("AA_CONTROL_ACCESS_TOKEN_TTL", "3600")),
             refresh_token_ttl_seconds=int(os.environ.get("AA_CONTROL_REFRESH_TOKEN_TTL", str(60 * 60 * 24 * 30))),
@@ -599,6 +898,16 @@ class ControlSettings:
             push_base_backoff_seconds=max(0.1, float(os.environ.get("AA_CONTROL_PUSH_BASE_BACKOFF", "5.0"))),
             push_dedup_window_seconds=max(0, int(os.environ.get("AA_CONTROL_PUSH_DEDUP_WINDOW_SECONDS", "5"))),
             password_iterations=password_iterations,
+            max_request_bytes=_parse_max_request_bytes(),
+            max_json_depth=max(4, int(os.environ.get("AA_CONTROL_MAX_JSON_DEPTH", "64"))),
+            push_max_clients_per_user=max(1, int(os.environ.get("AA_CONTROL_PUSH_MAX_CLIENTS_PER_USER", "20"))),
+            push_max_fanout_per_notification=max(1, int(os.environ.get("AA_CONTROL_PUSH_MAX_FANOUT", "50"))),
+            push_worker_concurrency=max(1, int(os.environ.get("AA_CONTROL_PUSH_WORKER_CONCURRENCY", "4"))),
+            web_push_allow_private_egress=_env_bool("AA_CONTROL_WEB_PUSH_ALLOW_PRIVATE_EGRESS", default=False),
+            web_push_egress_allow_hosts=_env_csv("AA_CONTROL_WEB_PUSH_EGRESS_ALLOW_HOSTS"),
+            device_flow_require_claim_binding=_env_bool(
+                "AA_CONTROL_DEVICE_FLOW_REQUIRE_CLAIM_BINDING", default=False
+            ),
             cors_origins=cors_origins,
             oauth_provider=oauth_provider,
             terms_url=os.environ.get("AA_CONTROL_TERMS_URL") or None,
@@ -627,6 +936,20 @@ def _env_bool(name: str, *, default: bool) -> bool:
 def _env_csv(name: str) -> tuple[str, ...]:
     raw = os.environ.get(name, "")
     return tuple(item.strip() for item in raw.split(",") if item.strip())
+
+
+def _parse_max_request_bytes() -> int:
+    """Read ``AA_CONTROL_MAX_REQUEST_BYTES`` with a hard ceiling so a typo cannot disable the guard."""
+    raw = os.environ.get("AA_CONTROL_MAX_REQUEST_BYTES", "").strip()
+    if not raw:
+        return 8 * 1024 * 1024
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError("AA_CONTROL_MAX_REQUEST_BYTES must be an integer number of bytes") from None
+    if value < 1024:
+        raise ValueError("AA_CONTROL_MAX_REQUEST_BYTES must be at least 1024 bytes")
+    return min(value, 256 * 1024 * 1024)
 
 
 def _parse_default_entitlements_env() -> EntitlementMap:
@@ -717,11 +1040,12 @@ def _parse_assistant_env() -> AssistantConfig:
     refresh_days = int(os.environ.get("AA_CONTROL_TOKENS_REFRESH_INTERVAL_DAYS", "30"))
     allowed_urls = _env_csv("AA_CONTROL_TOKENS_URLS")
     explicit_url = os.environ.get("AA_CONTROL_TOKENS_URL", "").strip()
+    # No official fallback: when nothing is configured the managed-key feature stays disabled.
     base_url = explicit_url or (allowed_urls[0] if allowed_urls else DEFAULT_TOKENS_URL)
     tokens = TokensAnywhereConfig(
         base_url=base_url,
         allowed_urls=allowed_urls,
-        client_id=os.environ.get("AA_CONTROL_TOKENS_CLIENT_ID", DEFAULT_TOKENS_CLIENT_ID),
+        client_id=os.environ.get("AA_CONTROL_TOKENS_CLIENT_ID", DEFAULT_TOKENS_CLIENT_ID).strip(),
         client_secret=os.environ.get("AA_CONTROL_TOKENS_CLIENT_SECRET") or None,
         refresh_interval_seconds=max(60, refresh_days * DAY_SECONDS),
         encryption_secret=os.environ.get("AA_CONTROL_TOKENS_ENCRYPTION_SECRET") or None,
@@ -1008,11 +1332,16 @@ def _parse_routers_env() -> tuple[RouterEndpoint, ...]:
         return tuple(
             RouterEndpoint(
                 id=str(item["id"]),
-                url=str(item["url"]),
+                url=validate_router_url(str(item["url"]), source="AA_CONTROL_ROUTERS_JSON url"),
                 public_url=str(item.get("public_url") or item["url"]),
                 username=str(item["username"]),
                 password=str(item["password"]),
-                failover_urls=tuple(str(u) for u in (item.get("failover_urls") or [])),
+                # Every bootstrap target is dialed by this process, so each one is held to the same
+                # transport rule as `AA_CONTROL_ROUTER_URL` (M20).
+                failover_urls=tuple(
+                    validate_router_url(str(u), source="AA_CONTROL_ROUTERS_JSON failover_urls")
+                    for u in (item.get("failover_urls") or [])
+                ),
                 cluster_id=(str(item["cluster_id"]).strip() or None) if item.get("cluster_id") else None,
             )
             for item in items
@@ -1020,7 +1349,11 @@ def _parse_routers_env() -> tuple[RouterEndpoint, ...]:
     raw_url = os.environ.get("AA_CONTROL_ROUTER_URL") or os.environ.get("MESHCALL_ROUTER_URL")
     if not raw_url:
         return ()
-    urls = [u.strip() for u in raw_url.split(",") if u.strip()]
+    urls = [
+        validate_router_url(u.strip())
+        for u in raw_url.split(",")
+        if u.strip()
+    ]
     if not urls:
         return ()
     primary = urls[0]

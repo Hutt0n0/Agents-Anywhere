@@ -38,12 +38,16 @@ class PushRetryWorker:
         token_store: PushTokenStore | None = None,
         max_attempts: int = 5,
         base_backoff_seconds: float = 5.0,
+        max_concurrency: int = 4,
     ) -> None:
         self._redis = redis_store
         self._provider = provider
         self._token_store = token_store
         self._max_attempts = max_attempts
         self._base_backoff = base_backoff_seconds
+        # A single exhausted retry used to stall every other notice behind it (head-of-line
+        # blocking). Deliveries now run concurrently up to this bound.
+        self._max_concurrency = max(1, max_concurrency)
 
     async def process_once(self, *, now_unix: float | None = None, promote_due: bool = True) -> bool:
         """Promote due retries (optional) and process a single ready job. Returns True if a job was processed."""
@@ -55,6 +59,39 @@ class PushRetryWorker:
             return False
         await self._deliver_job(job, now_unix=now)
         return True
+
+    async def process_batch(
+        self,
+        *,
+        now_unix: float | None = None,
+        promote_due: bool = True,
+        max_jobs: int | None = None,
+    ) -> int:
+        """Drain up to ``max_jobs`` ready jobs with bounded concurrency; return how many ran.
+
+        Each job is delivered independently, so one slow or failing target no longer serialises the
+        queue. The concurrency limit keeps a burst from opening an unbounded number of sockets.
+        """
+        now = now_unix if now_unix is not None else time.time()
+        if promote_due:
+            await self._redis.promote_due_push_retries(now_unix=now)
+        limit = max(1, max_jobs if max_jobs is not None else self._max_concurrency)
+        jobs: list[dict[str, Any]] = []
+        while len(jobs) < limit:
+            job = await self._redis.pop_push_job(timeout=0.0)
+            if job is None:
+                break
+            jobs.append(job)
+        if not jobs:
+            return 0
+        semaphore = asyncio.Semaphore(self._max_concurrency)
+
+        async def deliver(job: dict[str, Any]) -> None:
+            async with semaphore:
+                await self._deliver_job(job, now_unix=now)
+
+        await asyncio.gather(*(deliver(job) for job in jobs), return_exceptions=True)
+        return len(jobs)
 
     async def _deliver_job(self, job: dict[str, Any], *, now_unix: float) -> None:
         attempt = int(job.get("attempt", 0)) + 1
@@ -162,7 +199,7 @@ class PushRetryWorker:
                 # Redis lease so only one worker scans the ZSET per second, while all workers still drain
                 # the ready list immediately.
                 should_promote = (await self._redis.acquire_lock("push_retry_promote", ttl_seconds=1)) is not None
-                processed = await self.process_once(promote_due=should_promote)
+                processed = await self.process_batch(promote_due=should_promote) > 0
                 consecutive_errors = 0
                 if processed:
                     idle_sleep = poll_interval

@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 
 from aa_control.api.deps import get_share_service, public_origin, require_full_user
+from aa_control.core.errors import ForbiddenError
 from aa_control.core.models import (
     AcceptShareInviteResponse,
     CreateShareInviteRequest,
@@ -17,7 +18,24 @@ from aa_control.core.models import (
 )
 from aa_control.services.share_service import ShareService
 
-router = APIRouter(tags=["shares"])
+SHARING_DISABLED_MESSAGE = (
+    "device sharing is disabled on this server; this instance is for managing your own devices"
+)
+
+
+async def require_sharing_enabled(request: Request) -> None:
+    """Reject every sharing request when the deployment switched device sharing off.
+
+    Mounted as a router-level dependency rather than an ``if`` in each handler so a sharing endpoint
+    added later cannot silently bypass ``AA_CONTROL_DEVICE_SHARING_ENABLED``. Authentication is not
+    consulted first on purpose: while the feature is off, not even the device owner may create,
+    accept, list or revoke a share, and the answer must not depend on who is asking.
+    """
+    if not request.app.state.settings.device_sharing_enabled:
+        raise ForbiddenError(SHARING_DISABLED_MESSAGE, code="sharing_disabled")
+
+
+router = APIRouter(tags=["shares"], dependencies=[Depends(require_sharing_enabled)])
 
 
 @router.get("/devices/{device_id}/shares", response_model=DeviceSharesListResponse)

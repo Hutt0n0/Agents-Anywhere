@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from loguru import logger
 from sqlalchemy import Table, and_, bindparam, delete, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
@@ -23,7 +24,7 @@ from aa_control.core.drive import (
     join_drive_path,
 )
 from aa_control.core.entitlements import EntitlementMap, sanitize_entitlements
-from aa_control.core.errors import ConflictError
+from aa_control.core.errors import ConflictError, ForbiddenError
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.db import schema
 
@@ -42,6 +43,9 @@ class UserRow:
     plan: str | None = None
     entitlements: EntitlementMap | None = None
     entitlements_synced_at: str | None = None
+    #: Monotonic counter embedded in every access token (`ver` claim). A mismatch means the token
+    #: was issued before a global sign-out / password change / admin disable and must be rejected.
+    token_version: int = 0
 
 
 @dataclass(frozen=True)
@@ -171,7 +175,8 @@ class McpAuthCodeRow:
     redirect_uri: str
     code_challenge: str
     scopes: list[str]
-    device_ids: list[str]
+    #: ``None`` is an explicit "every normal device" grant; ``[]`` means the grant covers no device.
+    device_ids: list[str] | None
     expires_at: int
     consumed_at: str | None
     created_at: str
@@ -184,7 +189,8 @@ class McpGrantRow:
     client_id: str
     client_name: str
     scopes: list[str]
-    device_ids: list[str]
+    #: ``None`` is an explicit "every normal device" grant; ``[]`` means the grant covers no device.
+    device_ids: list[str] | None
     access_token_hash: str
     expires_at: int
     revoked_at: str | None
@@ -811,6 +817,28 @@ class ControlRepository:
         now = utc_now_iso()
         try:
             async with self._engine.begin() as conn:
+                # P1-4: the subject-derived primary key is taken by an account bound to a different
+                # issuer. Provisioning would collide on the primary key and then silently resolve back
+                # to that other issuer's account, so deny the login outright.
+                conflicting = (
+                    await conn.execute(
+                        select(schema.oauth_accounts.c.provider).where(
+                            schema.oauth_accounts.c.user_id == subject
+                        )
+                    )
+                ).scalars()
+                conflicting_issuers = {str(item) for item in conflicting}
+                if conflicting_issuers and issuer not in conflicting_issuers:
+                    logger.warning(
+                        "OIDC login denied: subject={} presented by issuer={} is already bound to {}",
+                        subject,
+                        issuer,
+                        sorted(conflicting_issuers),
+                    )
+                    raise ForbiddenError(
+                        "this identity provider subject is already bound to another issuer",
+                        code="oidc_issuer_conflict",
+                    )
                 stored_email = normalized_email
                 if stored_email is not None:
                     owner = (
@@ -861,6 +889,15 @@ class ControlRepository:
             if raced is not None:
                 return raced
             raise
+
+    async def get_user_by_oidc(self, *, issuer: str, subject: str) -> UserRow | None:
+        """Read-only lookup of the account bound to a verified OIDC ``(issuer, subject)`` pair.
+
+        Exposes the same resolution rules ``upsert_oidc_user`` uses (including the issuer-collision
+        guard and the migrated-2.x ``users.id == sub`` case) WITHOUT creating anything, so a caller
+        can decide whether a login would have to JIT-provision a new account.
+        """
+        return await self._find_oidc_user(issuer=issuer, subject=subject)
 
     async def update_user_oidc_profile(
         self,
@@ -929,6 +966,29 @@ class ControlRepository:
         async with self._engine.connect() as conn:
             row = (await conn.execute(select(schema.users).where(schema.users.c.id == subject))).mappings().first()
             if row is not None:
+                # P1-4: `sub` is only unique *within* an issuer. `users.id` is the migrated 2.x primary
+                # key, so a bare `users.id == subject` match would let a second identity provider mint
+                # tokens for any `sub` it controls and land on an account owned by another issuer.
+                # Only accept the match when this user is not already bound to a different issuer.
+                bound_issuers = {
+                    str(item)
+                    for item in (
+                        await conn.execute(
+                            select(schema.oauth_accounts.c.provider).where(
+                                schema.oauth_accounts.c.user_id == subject
+                            )
+                        )
+                    ).scalars()
+                }
+                if bound_issuers and issuer not in bound_issuers:
+                    logger.warning(
+                        "OIDC subject collision ignored: user={} is bound to issuer(s) {} but issuer {} "
+                        "presented the same subject; refusing to reuse the account",
+                        subject,
+                        sorted(bound_issuers),
+                        issuer,
+                    )
+                    return None
                 return _to_user(row)
             acct = (
                 await conn.execute(
@@ -1020,15 +1080,60 @@ class ControlRepository:
             return int(res.rowcount or 0)
 
     async def set_user_disabled(self, user_id: str, disabled: bool) -> UserRow | None:
+        """Enable/disable an account.
+
+        Disabling also bumps ``token_version`` so already-issued access tokens die immediately
+        instead of relying on the per-request `disabled` re-check (which stays as defense in depth).
+        """
         now = utc_now_iso()
+        values: dict[str, Any] = {"disabled": 1 if disabled else 0, "updated_at": now}
+        if disabled:
+            values["token_version"] = schema.users.c.token_version + 1
         async with self._engine.begin() as conn:
             await conn.execute(
                 update(schema.users)
                 .where(schema.users.c.id == user_id)
-                .values(disabled=1 if disabled else 0, updated_at=now)
+                .values(**values)
             )
             row = (await conn.execute(select(schema.users).where(schema.users.c.id == user_id))).mappings().first()
             return _to_user(row) if row else None
+
+    async def bump_user_token_version(self, user_id: str) -> int | None:
+        """Increment the user's token version, invalidating every previously issued access token."""
+        now = utc_now_iso()
+        users = schema.users
+        async with self._engine.begin() as conn:
+            result = await conn.execute(
+                update(users)
+                .where(users.c.id == user_id)
+                .values(token_version=users.c.token_version + 1, updated_at=now)
+            )
+            if result.rowcount == 0:
+                return None
+            row = (await conn.execute(select(users.c.token_version).where(users.c.id == user_id))).first()
+            return int(row[0]) if row is not None and row[0] is not None else None
+
+    async def update_user_password_hash(
+        self,
+        user_id: str,
+        password_hash: str,
+        *,
+        expected_hash: str | None = None,
+    ) -> bool:
+        """Rewrite a stored password hash.
+
+        ``expected_hash`` turns the write into a compare-and-swap: when two logins race to rehash the
+        same legacy record only the first wins, and a concurrent admin password reset is never
+        clobbered by a rehash computed from the old password.
+        """
+        now = utc_now_iso()
+        users = schema.users
+        stmt = update(users).where(users.c.id == user_id)
+        if expected_hash is not None:
+            stmt = stmt.where(users.c.password_hash == expected_hash)
+        async with self._engine.begin() as conn:
+            result = await conn.execute(stmt.values(password_hash=password_hash, updated_at=now))
+            return bool(result.rowcount)
 
     async def get_user_announcement_read_at(self, user_id: str) -> str | None:
         async with self._engine.connect() as conn:
@@ -1274,7 +1379,17 @@ class ControlRepository:
         label: str = "",
         push_token: str | None = None,
         update_push_token: bool = False,
+        allow_rebind: bool = False,
     ) -> ClientRow:
+        """Create or refresh a client row.
+
+        P1-5: a client row belongs to the account that registered it. Router-token issuance and push
+        registration never move ownership between accounts — that is how user B used to take over user
+        A's client and, with it, A's push subscription. ``allow_rebind`` exists only for the sign-in
+        path: a browser keeps one ``client_id`` for the whole profile (96 bits of randomness), so a
+        second account signing in on that browser must be able to adopt the row — but the previous
+        owner's push subscription is always dropped, never inherited.
+        """
         now = utc_now_iso()
         async with self._engine.begin() as conn:
             existing = (
@@ -1293,18 +1408,24 @@ class ControlRepository:
                     )
                 )
             else:
+                rebinding = existing["user_id"] != user_id
+                if rebinding and not allow_rebind:
+                    raise ConflictError(
+                        "client_id is already registered to another account",
+                        code="client_owned_by_another_account",
+                    )
                 values: dict[str, Any] = {
-                    "user_id": user_id,
                     "platform": platform,
                     "last_seen_at": now,
                 }
+                if rebinding:
+                    values["user_id"] = user_id
+                    # Never let the new account inherit the previous account's push subscription.
+                    values["push_token"] = None
                 if label:
                     values["label"] = label
                 if update_push_token:
                     values["push_token"] = push_token
-                elif existing["user_id"] != user_id:
-                    # Never let a different account inherit a previous user's push subscription.
-                    values["push_token"] = None
                 await conn.execute(update(schema.clients).where(schema.clients.c.id == client_id).values(**values))
             row = (await conn.execute(select(schema.clients).where(schema.clients.c.id == client_id))).mappings().one()
             return _to_client(row)
@@ -1320,6 +1441,22 @@ class ControlRepository:
                 )
             ).mappings().all()
             return [_to_client(r) for r in rows if r["push_token"]]
+
+    async def count_push_clients_for_user(self, user_id: str) -> int:
+        """Number of clients of ``user_id`` that currently hold a push subscription."""
+        async with self._engine.connect() as conn:
+            return int(
+                (
+                    await conn.execute(
+                        select(func.count())
+                        .select_from(schema.clients)
+                        .where(
+                            schema.clients.c.user_id == user_id,
+                            schema.clients.c.push_token.is_not(None),
+                        )
+                    )
+                ).scalar_one()
+            )
 
     async def clear_client_push_token(self, *, client_id: str, push_token: str) -> bool:
         """Drop a push token the platform reported dead, unless the client re-registered meanwhile."""
@@ -1397,7 +1534,7 @@ class ControlRepository:
         redirect_uri: str,
         code_challenge: str,
         scopes: list[str],
-        device_ids: list[str],
+        device_ids: list[str] | None,
         expires_at: int,
     ) -> None:
         now = utc_now_iso()
@@ -1445,7 +1582,7 @@ class ControlRepository:
                 redirect_uri=str(row["redirect_uri"]),
                 code_challenge=str(row["code_challenge"]),
                 scopes=list(json.loads(row["scopes_json"])),
-                device_ids=list(json.loads(row["device_ids_json"])),
+                device_ids=_decode_device_ids(row["device_ids_json"]),
                 expires_at=int(row["expires_at"]),
                 consumed_at=now,
                 created_at=str(row["created_at"]),
@@ -1458,7 +1595,7 @@ class ControlRepository:
         client_id: str,
         client_name: str,
         scopes: list[str],
-        device_ids: list[str],
+        device_ids: list[str] | None,
         access_token_hash: str,
         expires_at: int,
     ) -> McpGrantRow:
@@ -1485,7 +1622,8 @@ class ControlRepository:
             client_id=client_id,
             client_name=client_name,
             scopes=list(scopes),
-            device_ids=list(device_ids),
+            # ``None`` is the explicit "all normal devices" marker (P2-11); keep it as-is.
+            device_ids=None if device_ids is None else list(device_ids),
             access_token_hash=access_token_hash,
             expires_at=expires_at,
             revoked_at=None,
@@ -3606,6 +3744,7 @@ class ControlRepository:
 
 def _to_user(row: Any) -> UserRow:
     raw_ent_json = row["entitlements_json"] if "entitlements_json" in row else None
+    raw_token_version = row["token_version"] if "token_version" in row else 0
     entitlements: EntitlementMap | None = None
     if raw_ent_json is not None:
         try:
@@ -3626,6 +3765,7 @@ def _to_user(row: Any) -> UserRow:
         plan=row["plan"] if "plan" in row else None,
         entitlements=entitlements,
         entitlements_synced_at=row["entitlements_synced_at"] if "entitlements_synced_at" in row else None,
+        token_version=int(raw_token_version) if raw_token_version is not None else 0,
     )
 
 
@@ -3710,15 +3850,25 @@ def _to_mcp_client(row: Any) -> McpClientRow:
     )
 
 
+def _decode_device_ids(raw: Any) -> list[str] | None:
+    """Decode ``device_ids_json``; JSON ``null`` is the explicit "all normal devices" marker (P2-11)."""
+    if raw is None:
+        return None
+    value = json.loads(raw)
+    if value is None:
+        return None
+    return list(value)
+
+
 def _to_mcp_grant(row: Any) -> McpGrantRow:
-    return McpGrantRow(
-        id=str(row["id"]),
-        user_id=str(row["user_id"]),
-        client_id=str(row["client_id"]),
-        client_name=str(row["client_name"]),
-        scopes=list(json.loads(row["scopes_json"])),
-        device_ids=list(json.loads(row["device_ids_json"])),
-        access_token_hash=str(row["access_token_hash"]),
+        return McpGrantRow(
+            id=str(row["id"]),
+            user_id=str(row["user_id"]),
+            client_id=str(row["client_id"]),
+            client_name=str(row["client_name"]),
+            scopes=list(json.loads(row["scopes_json"])),
+            device_ids=_decode_device_ids(row["device_ids_json"]),
+            access_token_hash=str(row["access_token_hash"]),
         expires_at=int(row["expires_at"]),
         revoked_at=row["revoked_at"],
         created_at=str(row["created_at"]),

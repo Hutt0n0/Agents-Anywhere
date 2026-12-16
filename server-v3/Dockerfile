@@ -18,4 +18,13 @@ ENV AA_CONTROL_HOST=0.0.0.0 \
 
 EXPOSE 8080
 
+# M16: never run the control plane as root. `uv sync` above runs as root during the build, so the
+# app tree (including /app/.venv) is handed to the service account afterwards; the uv cache must
+# live somewhere writable because `uv run` still touches it for interpreter resolution.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin aa \
+    && chown -R 10001:10001 /app
+ENV HOME=/home/aa \
+    UV_CACHE_DIR=/tmp/uv-cache
+USER 10001:10001
+
 CMD ["uv", "run", "--no-sync", "python", "-m", "aa_control.main"]

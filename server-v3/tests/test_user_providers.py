@@ -2,19 +2,52 @@ from __future__ import annotations
 
 import base64
 import time
+from dataclasses import replace
 
 import httpx
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from aa_control.app import create_app
+from aa_control.core.config import TokensAnywhereConfig
 from aa_control.infra.db import schema
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
+
+
+@pytest.fixture
+def app(settings, db_engine, redis_client, router_pool, push_provider):
+    """Shared test app with Tokens Anywhere explicitly configured.
+
+    The server ships no default Tokens Anywhere site (self-hosted deployments must configure
+    one), so the managed-key endpoints are only usable with this explicit test site.
+    """
+    return create_app(
+        settings=replace(
+            settings,
+            assistant=replace(
+                settings.assistant,
+                tokens=TokensAnywhereConfig(
+                    base_url="https://tokens.aa.example.test",
+                    client_id="aa-control-plane",
+                ),
+            ),
+        ),
+        engine=db_engine,
+        redis_client=redis_client,
+        router_pool=router_pool,
+        push_provider=push_provider,
+        start_push_worker=False,
+        start_drive_cleanup_worker=False,
+        start_oidc_sync_worker=False,
+        start_analytics_prewarm_worker=False,
+    )
 
 
 async def _register_user(http_client: httpx.AsyncClient, email: str = "alice@example.com") -> tuple[str, dict[str, str]]:
     res = await http_client.post(
         "/auth/register",
-        json={"email": email, "password": "StrongPassword123!", "display_name": "Alice"},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": "StrongPassword123!", "display_name": "Alice"},
     )
     assert res.status_code == 200, res.text
     data = res.json()

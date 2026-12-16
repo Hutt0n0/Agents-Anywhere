@@ -10,11 +10,13 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from aa_control.core.egress import EgressBlockedError, validate_egress_target
 from aa_control.core.models import PushEventType
 
 ENCRYPTED_PUSH_TITLE = "Agents Anywhere"
@@ -121,8 +123,16 @@ def validate_web_push_subscription(
     endpoint: str,
     p256dh: str,
     auth: str,
+    allow_private: bool = False,
+    allowed_hosts: Sequence[str] = (),
+    check_egress: bool = True,
 ) -> WebPushSubscription:
-    """Validate an HTTPS Web Push endpoint and its P-256 ECDH / auth secret keys."""
+    """Validate an HTTPS Web Push endpoint and its P-256 ECDH / auth secret keys.
+
+    The endpoint is attacker-supplied (it comes from the browser), so it is also run through the
+    SSRF guard: only a public HTTPS host is accepted. ``allow_private`` / ``allowed_hosts`` are the
+    explicit operator escape hatches for a self-hosted push gateway.
+    """
     cleaned_endpoint = endpoint.strip()
     if not cleaned_endpoint or len(cleaned_endpoint) > MAX_WEB_PUSH_ENDPOINT_LEN:
         raise ValueError("Web Push endpoint must be a non-empty HTTPS URL")
@@ -131,6 +141,15 @@ def validate_web_push_subscription(
         raise ValueError("Web Push endpoint must use https:// with a valid host")
     if parsed.username or parsed.password:
         raise ValueError("Web Push endpoint must not contain user credentials")
+    if check_egress:
+        try:
+            validate_egress_target(
+                cleaned_endpoint,
+                allow_private=allow_private,
+                allowed_hosts=allowed_hosts,
+            )
+        except EgressBlockedError as exc:
+            raise ValueError(f"Web Push endpoint is not an allowed destination: {exc}") from None
 
     p256dh_bytes = b64url_decode(p256dh, field_name="keys.p256dh")
     if len(p256dh_bytes) != 65 or p256dh_bytes[0] != 0x04:
@@ -150,7 +169,12 @@ def validate_web_push_subscription(
     return sub
 
 
-def parse_web_push_subscription_json(raw: str) -> WebPushSubscription:
+def parse_web_push_subscription_json(
+    raw: str,
+    *,
+    allow_private: bool = False,
+    allowed_hosts: Sequence[str] = (),
+) -> WebPushSubscription:
     """Decode and validate a stored Web Push subscription JSON string."""
     try:
         data = json.loads(raw)
@@ -166,7 +190,16 @@ def parse_web_push_subscription_json(raw: str) -> WebPushSubscription:
     auth = keys.get("auth")
     if not isinstance(p256dh, str) or not isinstance(auth, str):
         raise ValueError("Web Push subscription keys must contain p256dh and auth")
-    return validate_web_push_subscription(endpoint=endpoint, p256dh=p256dh, auth=auth)
+    # Destination policy is enforced right before delivery by the sender's egress guard, which can
+    # also see a hostname that has since been re-pointed at a private address.
+    return validate_web_push_subscription(
+        endpoint=endpoint,
+        p256dh=p256dh,
+        auth=auth,
+        allow_private=allow_private,
+        allowed_hosts=allowed_hosts,
+        check_egress=False,
+    )
 
 
 def validate_mobile_push_token(raw: str) -> str:

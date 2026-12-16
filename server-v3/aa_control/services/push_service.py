@@ -3,7 +3,9 @@ from __future__ import annotations
 import hashlib
 import secrets
 
-from aa_control.core.errors import ForbiddenError, NotFoundError, ValidationError
+from loguru import logger
+
+from aa_control.core.errors import ForbiddenError, NotFoundError, RateLimitError, ValidationError
 from aa_control.core.models import (
     AndroidPushRoute,
     IosPushRoute,
@@ -44,6 +46,10 @@ class PushService:
         android_route: AndroidPushRoute = "disabled",
         apns_live_activity_enabled: bool = False,
         dedup_window_seconds: int = 5,
+        max_clients_per_user: int = 20,
+        max_fanout_per_notification: int = 50,
+        web_push_allow_private_egress: bool = False,
+        web_push_egress_allow_hosts: tuple[str, ...] = (),
     ) -> None:
         self._repo = repo
         self._redis = redis_store
@@ -52,10 +58,28 @@ class PushService:
         self._android_route: AndroidPushRoute = android_route
         self._apns_live_activity_enabled = apns_live_activity_enabled
         self._dedup_window_seconds = max(0, dedup_window_seconds)
+        self._max_clients_per_user = max(1, max_clients_per_user)
+        self._max_fanout_per_notification = max(1, max_fanout_per_notification)
+        self._web_push_allow_private_egress = web_push_allow_private_egress
+        self._web_push_egress_allow_hosts = tuple(web_push_egress_allow_hosts)
 
     @property
     def vapid_public_key(self) -> str | None:
         return self._vapid_public_key
+
+    async def _enforce_client_quota(self, *, user_id: str, client_id: str) -> None:
+        """Cap how many push-enabled clients one account can register (fan-out amplification guard)."""
+        existing = await self._repo.get_client(client_id)
+        if existing is not None and existing.user_id == user_id:
+            # Re-registering an existing client refreshes a slot instead of taking a new one.
+            return
+        count = await self._repo.count_push_clients_for_user(user_id)
+        if count >= self._max_clients_per_user:
+            raise RateLimitError(
+                f"push client limit reached ({self._max_clients_per_user} per account); "
+                "remove an unused browser or device first",
+                code="push_client_limit_reached",
+            )
 
     @property
     def ios_route(self) -> IosPushRoute:
@@ -83,6 +107,8 @@ class PushService:
                 endpoint=req.subscription.endpoint,
                 p256dh=req.subscription.keys.p256dh,
                 auth=req.subscription.keys.auth,
+                allow_private=self._web_push_allow_private_egress,
+                allowed_hosts=self._web_push_egress_allow_hosts,
             )
         except ValueError as exc:
             raise ValidationError(str(exc), code="invalid_web_push_subscription") from None
@@ -90,6 +116,7 @@ class PushService:
         existing = await self._repo.get_client(cleaned_client_id)
         if existing is not None and existing.user_id != user_id:
             raise ForbiddenError("client_id belongs to another account")
+        await self._enforce_client_quota(user_id=user_id, client_id=cleaned_client_id)
 
         await self._repo.upsert_client(
             client_id=cleaned_client_id,
@@ -135,6 +162,7 @@ class PushService:
         existing = await self._repo.get_client(cleaned_client_id)
         if existing is not None and existing.user_id != user_id:
             raise ForbiddenError("client_id belongs to another account")
+        await self._enforce_client_quota(user_id=user_id, client_id=cleaned_client_id)
 
         await self._repo.upsert_client(
             client_id=cleaned_client_id,
@@ -271,9 +299,14 @@ class PushService:
 
         clients = await self._repo.list_push_clients_for_user(device.user_id)
         queued = 0
+        fanout_cap = self._max_fanout_per_notification
+        truncated = False
         for client in clients:
             if not client.push_token:
                 continue
+            if queued >= fanout_cap:
+                truncated = True
+                break
             job = {
                 "job_id": f"push_{secrets.token_hex(10)}",
                 "client_id": client.id,
@@ -302,6 +335,9 @@ class PushService:
             la_token = str(la.get("push_token") or "").strip()
             if not la_token:
                 continue
+            if queued >= fanout_cap:
+                truncated = True
+                break
             la_encrypted = is_encrypted or bool(la.get("encrypted"))
             la_job = {
                 "job_id": f"push_la_{secrets.token_hex(10)}",
@@ -331,4 +367,12 @@ class PushService:
             await self._redis.enqueue_push_job(la_job)
             queued += 1
 
+        if truncated:
+            logger.warning(
+                "push fan-out capped at {} targets for user={} device={}; "
+                "the remaining clients were skipped",
+                fanout_cap,
+                device.user_id,
+                device.id,
+            )
         return PushNotificationAck(queued=queued, content_stripped=content_stripped)

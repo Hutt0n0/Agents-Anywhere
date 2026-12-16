@@ -38,6 +38,7 @@ from aa_control.core.models import (
 from aa_control.core.sharing import COLLABORATOR_TUNNEL_SERVICE_METHODS
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.router_pool import MeshCallRouterPool
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 VALID_E2E_KEY = "E" * 43
 
@@ -113,7 +114,7 @@ class _FakeAclLogs:
 async def _register_user(client: httpx.AsyncClient, email: str, display_name: str) -> dict:
     resp = await client.post(
         "/auth/register",
-        json={"email": email, "password": "password-1234", "display_name": display_name},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": "password-1234", "display_name": display_name},
     )
     assert resp.status_code == 200
     return resp.json()
@@ -815,6 +816,9 @@ async def test_real_meshcall_router_enforces_collaborator_method_allowlist(
             database_url="sqlite+aiosqlite:///:memory:",
             redis_url="redis://localhost:6379/0",
             secret_key="collab-e2e-secret",
+                registration_open=True,
+                bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
+                device_sharing_enabled=True,
             public_origin="https://api.v3.example.test",
             web_origin="https://v3.example.test",
             password_iterations=1_000,

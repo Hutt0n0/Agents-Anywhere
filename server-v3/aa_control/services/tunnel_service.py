@@ -58,6 +58,17 @@ class TunnelService:
             if share is None:
                 raise ForbiddenError("device belongs to another account")
 
+        # Device sharing switched off means "no collaborator tunnels", full stop. The check sits
+        # ahead of the `share is not None` branch below — and therefore ahead of every share-derived
+        # principal, Router ACL and Redis record — so a leftover `device_shares` row (historical data
+        # is kept, not deleted) still cannot be exchanged for a collaborator tunnel. It also runs
+        # before the presence lookup, so the answer does not depend on whether the device is online.
+        if share is not None and not self._settings.device_sharing_enabled:
+            raise ForbiddenError(
+                "device sharing is disabled on this server; collaborator tunnels are not available",
+                code="sharing_disabled",
+            )
+
         presence = await self._redis.get_presence(device.id)
         if presence is None:
             raise DeviceOfflineError(f"device {device.id} is offline")

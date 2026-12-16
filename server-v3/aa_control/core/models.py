@@ -51,6 +51,10 @@ DEFAULT_CHECKED_MCP_SCOPES: tuple[McpScope, ...] = (
 # ---------------------------------------------------------------------------
 
 
+# P2-14: device identifiers are client-supplied and end up in URLs, Redis keys, audit rows and RSC
+# documents. Restrict them to a conservative charset instead of accepting arbitrary text.
+DEVICE_ID_PATTERN = r"^[A-Za-z0-9_-]{8,128}$"
+
 class DeviceError(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -120,7 +124,7 @@ class DeviceRecord(BaseModel):
 class PresenceReport(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    device_id: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(pattern=DEVICE_ID_PATTERN)
     platform: DevicePlatform
     connector_version: str = Field(min_length=1, max_length=64)
     mode_hint: DeviceMode
@@ -156,7 +160,7 @@ class WatchDevicesEvent(BaseModel):
 class OpenTunnelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    device_id: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(pattern=DEVICE_ID_PATTERN)
     client_id: str | None = Field(default=None, min_length=1, max_length=128)
     e2e_key: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
 
@@ -174,7 +178,7 @@ class OpenTunnelResponse(BaseModel):
 class RevokeTunnelRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    device_id: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(pattern=DEVICE_ID_PATTERN)
     tunnel_id: str = Field(min_length=1, max_length=128)
 
 
@@ -375,7 +379,7 @@ class PairingStatusResponse(BaseModel):
 class PushNotificationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    device_id: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(pattern=DEVICE_ID_PATTERN)
     event_type: PushEventType
     session_id: str | None = Field(default=None, min_length=1, max_length=128)
     agent_id: str | None = Field(default=None, min_length=1, max_length=64)
@@ -465,7 +469,7 @@ class PutLiveActivityTokenRequest(BaseModel):
     client_id: str = Field(min_length=1, max_length=128)
     activity_id: str = Field(min_length=1, max_length=128)
     push_token: str = Field(min_length=1, max_length=512)
-    device_id: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(pattern=DEVICE_ID_PATTERN)
     session_id: str | None = Field(default=None, max_length=256)
     encrypted: bool = False
     device_name: str = Field(default="", max_length=128)
@@ -539,12 +543,21 @@ class OidcPublicConfig(BaseModel):
     userinfo_endpoint: str | None = None
     jwks_uri: str | None = None
     end_session_endpoint: str | None = None
+    # Whether the identity provider's discovery document could be read. `None` for deployments that
+    # pin every endpoint in configuration (no discovery needed). When this is `False` the client can
+    # tell the operator that the IdP is unreachable instead of showing a login button that cannot
+    # work — `oauth_enabled` stays true because the deployment did configure OIDC.
+    discovery_ok: bool | None = None
 
 
 class AuthConfigResponse(BaseModel):
     auth_mode: AuthMode = "local"
     needs_bootstrap: bool
     registration_open: bool
+    #: ``False`` (the default) means this deployment switched device sharing off: clients must hide
+    #: every sharing entry point. Sharing endpoints answer `403 sharing_disabled` in that state.
+    #: Additive field — existing clients that ignore it keep working.
+    device_sharing_enabled: bool = False
     oauth_enabled: bool
     oauth_provider_label: str | None = None
     oidc: OidcPublicConfig | None = None
@@ -594,6 +607,8 @@ class DeviceAuthStartRequest(BaseModel):
     client_name: str | None = Field(default=None, max_length=128)
     client_label: str | None = Field(default=None, max_length=128)
     platform: str | None = Field(default=None, max_length=32)
+    # P2-12: the requesting client may name itself so the claim can be bound to its owner.
+    client_id: str | None = Field(default=None, max_length=128)
 
     @property
     def effective_label(self) -> str | None:
@@ -731,7 +746,7 @@ class RegisterDeviceRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    device_id: str | None = Field(default=None, min_length=8, max_length=128)
+    device_id: str | None = Field(default=None, pattern=DEVICE_ID_PATTERN)
     name: str = Field(min_length=1, max_length=128)
     color: str | None = Field(default=None, pattern=r"^[a-z0-9_-]{1,32}$")
     platform: DevicePlatform
@@ -768,7 +783,7 @@ class RegisterDeviceResponse(BaseModel):
 
 
 class DeviceRouterTokenRequest(BaseModel):
-    device_id: str = Field(min_length=1, max_length=128)
+    device_id: str = Field(pattern=DEVICE_ID_PATTERN)
     device_secret: str = Field(min_length=16)
 
 
@@ -800,7 +815,7 @@ class CreatePreviewSlotRequest(BaseModel):
     visibility: PreviewVisibility = "private"
     ttl_minutes: int | None = Field(default=None, ge=1, le=1440)
     title: str | None = Field(default=None, max_length=200)
-    device_id: str | None = Field(default=None, min_length=1, max_length=128)
+    device_id: str | None = Field(default=None, pattern=DEVICE_ID_PATTERN)
 
 
 class PreviewSlotGrantResponse(BaseModel):
@@ -1371,7 +1386,21 @@ class PutAssistantTokensRequest(BaseModel):
 
 
 class AssistantTokensView(BaseModel):
+    """Tokens Anywhere managed-key status for the current account.
+
+    ``configured`` reports whether this deployment configured its own Tokens Anywhere site
+    (``AA_CONTROL_TOKENS_URL`` / ``AA_CONTROL_TOKENS_CLIENT_ID``). When it is false the
+    managed-key capability is unavailable and the mutating endpoints answer
+    ``tokens_not_configured`` instead of reaching out to any built-in default host.
+    """
+
     connected: bool
+    configured: bool = Field(
+        description=(
+            "Whether the deployment configured a Tokens Anywhere site; false disables the "
+            "managed-key capability (tokens_url/client_id/available_sites are then empty)."
+        )
+    )
     key: str | None = None
     prefix: str | None = None
     connected_at: str | None = None
@@ -1797,5 +1826,3 @@ class RevokeShareResponse(BaseModel):
     ok: bool = True
     revoked_tunnels: int = 0
     device_notified: bool = False
-
-

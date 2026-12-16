@@ -26,6 +26,7 @@ from aa_control.core.assistant import (
 from aa_control.core.config import ControlSettings
 from aa_control.core.errors import (
     ConflictError,
+    NotConfiguredError,
     NotFoundError,
     PayloadTooLargeError,
     ValidationError,
@@ -555,6 +556,16 @@ class AssistantService:
     def _tokens_secret(self) -> str:
         return self._cfg.tokens.encryption_secret or self._settings.secret_key
 
+    def _require_tokens_configured(self) -> None:
+        """Reject managed-key writes when the deployment configured no Tokens Anywhere site."""
+        if self._cfg.tokens.enabled:
+            return
+        raise NotConfiguredError(
+            "Tokens Anywhere is not configured on this server; set AA_CONTROL_TOKENS_URL and "
+            "AA_CONTROL_TOKENS_CLIENT_ID to enable managed keys",
+            code="tokens_not_configured",
+        )
+
     def _resolve_tokens_url(self, requested: str | None) -> str:
         if requested is None or not requested.strip():
             return self._cfg.tokens.base_url
@@ -580,10 +591,17 @@ class AssistantService:
         kept: bool | None = None,
         hint: str | None = None,
     ) -> AssistantTokensView:
+        enabled = self._cfg.tokens.enabled
         available_sites = list(self._cfg.tokens.allowed_urls)
+        if not enabled and hint is None:
+            hint = (
+                "Tokens Anywhere is not configured on this server; set AA_CONTROL_TOKENS_URL "
+                "and AA_CONTROL_TOKENS_CLIENT_ID to enable managed keys"
+            )
         if row is None:
             return AssistantTokensView(
                 connected=False,
+                configured=enabled,
                 hint=hint,
                 tokens_url=self._cfg.tokens.base_url,
                 client_id=self._cfg.tokens.client_id,
@@ -591,13 +609,20 @@ class AssistantService:
             )
         return AssistantTokensView(
             connected=True,
-            key=key,
+            configured=enabled,
+            # A deployment that no longer configures Tokens Anywhere must not keep handing back the
+            # plaintext key of a connection it inherited from a previous configuration: the key can
+            # no longer be refreshed or revoked through us, so exposing it only spreads a secret.
+            key=key if enabled else None,
             prefix=row.key_prefix,
             connected_at=row.created_at,
             refreshed_at=unix_ms_to_iso(row.refreshed_at * 1000),
             kept=kept,
             hint=hint,
-            tokens_url=row.tokens_url or self._cfg.tokens.base_url,
+            # While configured, the row's site is authoritative (a user may pick any advertised site).
+            # Once the deployment drops Tokens Anywhere, the stored site belongs to the previous
+            # configuration and would point clients at a vendor we no longer talk to.
+            tokens_url=(row.tokens_url or self._cfg.tokens.base_url) if enabled else self._cfg.tokens.base_url,
             client_id=self._cfg.tokens.client_id,
             available_sites=available_sites,
             model_overrides=self._parse_tokens_overrides(row.model_overrides_json),
@@ -614,7 +639,8 @@ class AssistantService:
                 None,
                 hint="Tokens connection could not be decrypted (server secret rotated); please reconnect",
             )
-        row = await self._keep_alive_tokens(row)
+        if self._cfg.tokens.enabled:
+            row = await self._keep_alive_tokens(row)
         return self._tokens_view(row, key=key)
 
     async def put_tokens(
@@ -623,6 +649,7 @@ class AssistantService:
         user_id: str,
         req: PutAssistantTokensRequest,
     ) -> AssistantTokensView:
+        self._require_tokens_configured()
         key = validate_tokens_api_key(req.key)
         tokens_url = self._resolve_tokens_url(req.tokens_url)
         secret = self._tokens_secret()
@@ -701,6 +728,7 @@ class AssistantService:
         user_id: str,
         req: TokensModelOverrides,
     ) -> AssistantTokensView:
+        self._require_tokens_configured()
         if len(req.models) > 500:
             raise ValidationError("too many model overrides (max 500)", code="provider_invalid")
         cleaned_models: dict[str, dict[str, Any]] = {}
@@ -785,15 +813,24 @@ class AssistantService:
         if not removed:
             return DeleteAssistantTokensResponse(connected=row is not None, removed=False)
 
-        if row is not None and row.refresh_enc:
+        # Only reach out to a vendor this deployment is actually configured for. After a deployment
+        # drops its Tokens Anywhere configuration, deleting the stored row must stay local — the
+        # README promises no further requests to anyone.
+        if row is not None and row.refresh_enc and self._cfg.tokens.enabled:
             try:
                 refresh_token = decrypt_tokens_secret(self._tokens_secret(), row.refresh_enc)
             except TokensDecryptError:
                 refresh_token = None
-            if refresh_token:
+            # While configured, revoke against the site the user actually connected to (they may pick
+            # any advertised site). Once unconfigured there is no site we are entitled to call, so the
+            # target stays empty and nothing leaves the machine.
+            revoke_target = (
+                (row.tokens_url or self._cfg.tokens.base_url).strip() if self._cfg.tokens.enabled else ""
+            )
+            if refresh_token and revoke_target:
                 await self._tokens_client.revoke_token(
                     token=refresh_token,
-                    base_url=row.tokens_url or self._cfg.tokens.base_url,
+                    base_url=revoke_target,
                 )
 
         await self._repo.record_audit(
@@ -816,6 +853,9 @@ class AssistantService:
         row: AssistantTokensConnectionRow,
     ) -> AssistantTokensConnectionRow:
         """Rotate Tokens Anywhere refresh token periodically under a per-user Redis lock."""
+        if not self._cfg.tokens.enabled:
+            # The deployment removed its Tokens Anywhere site: stop rotating, never call out.
+            return row
         interval = self._cfg.tokens.refresh_interval_seconds
         now_ts = int(time.time())
         if not row.refresh_enc or now_ts - row.refreshed_at < interval:
@@ -848,9 +888,12 @@ class AssistantService:
                 )
                 return fresh
 
+            refresh_target = (fresh.tokens_url or self._cfg.tokens.base_url).strip()
+            if not refresh_target:
+                return fresh
             result = await self._tokens_client.refresh_token(
                 refresh_token=raw_refresh,
-                base_url=fresh.tokens_url or self._cfg.tokens.base_url,
+                base_url=refresh_target,
             )
             if result.status == "refreshed" and result.refresh_token:
                 new_refresh_enc = encrypt_tokens_secret(secret, result.refresh_token)

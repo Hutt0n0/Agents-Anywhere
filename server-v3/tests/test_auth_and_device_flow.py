@@ -13,12 +13,13 @@ from aa_control.core.config import (
 from aa_control.core.models import OidcPublicConfig
 from aa_control.core.oidc import VerifiedOidcIdentity, sanitize_avatar_url
 from aa_control.infra.oidc import OidcJwksVerifier, UpstreamOidcProfile, UpstreamOidcUserStatus
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 
 async def _register(client: httpx.AsyncClient, email: str, password: str = "super-secret-123") -> dict:
     resp = await client.post(
         "/auth/register",
-        json={"email": email, "password": password, "display_name": email.split("@")[0]},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": password, "display_name": email.split("@")[0]},
     )
     assert resp.status_code == 200, resp.text
     return resp.json()
@@ -136,16 +137,16 @@ class _FakeOidcVerifier:
         self.userinfo_calls: int = 0
         self.status_calls: int = 0
         self.userinfo_name: str = "OIDC User"
-        self.userinfo_picture: str | None = "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=1111"
+        self.userinfo_picture: str | None = "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=1111"
         self.userinfo_fail: bool = False
 
     async def public_config(self) -> OidcPublicConfig:
-        return OidcPublicConfig(issuer="https://account.agents-anywhere.com", client_id="aa-v3", scopes="openid email")
+        return OidcPublicConfig(issuer="https://account.aa.example.test", client_id="aa-v3", scopes="openid email")
 
     async def verify_token(self, token: str) -> VerifiedOidcIdentity:
         assert token == "oidc-valid-jwt"
         return VerifiedOidcIdentity(
-            issuer="https://account.agents-anywhere.com",
+            issuer="https://account.aa.example.test",
             subject="oidc_u1",
             email="oidc@example.test",
             email_verified=True,
@@ -197,13 +198,15 @@ async def test_oidc_mode_device_flow_refresh_and_upstream_ban_sync(db_engine, re
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         secret_key="oidc-mode-self-sign-secret",
+            registration_open=True,
+            bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         public_origin="https://api.v3.example.test",
         web_origin="https://v3.example.test",
         auth_mode="oidc",
         oidc_auth=OidcAuthConfig(
-            issuer="https://account.agents-anywhere.com",
+            issuer="https://account.aa.example.test",
             client_id="aa-v3",
-            status_sync_endpoint="https://account.agents-anywhere.com/internal/status",
+            status_sync_endpoint="https://account.aa.example.test/internal/status",
         ),
         device_flow_min_poll_interval_seconds=0,
     )
@@ -245,8 +248,8 @@ async def test_oidc_mode_device_flow_refresh_and_upstream_ban_sync(db_engine, re
 
 def test_sanitize_avatar_url_rules() -> None:
     assert (
-        sanitize_avatar_url("https://account.agents-anywhere.com/api/v1/avatars/usr_1?v=abc")
-        == "https://account.agents-anywhere.com/api/v1/avatars/usr_1?v=abc"
+        sanitize_avatar_url("https://account.aa.example.test/api/v1/avatars/usr_1?v=abc")
+        == "https://account.aa.example.test/api/v1/avatars/usr_1?v=abc"
     )
     assert sanitize_avatar_url("  http://localhost:8000/a.png  ") == "http://localhost:8000/a.png"
     assert sanitize_avatar_url("javascript:alert(1)") is None
@@ -267,13 +270,15 @@ async def test_oidc_avatar_and_profile_sync_throttling_clearing_and_desktop_inhe
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         secret_key="oidc-avatar-sync-secret",
+            registration_open=True,
+            bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         public_origin="https://api.v3.example.test",
         web_origin="https://v3.example.test",
         auth_mode="oidc",
         oidc_auth=OidcAuthConfig(
-            issuer="https://account.agents-anywhere.com",
+            issuer="https://account.aa.example.test",
             client_id="aa-v3",
-            status_sync_endpoint="https://account.agents-anywhere.com/api/v1/oidc/users/{sub}",
+            status_sync_endpoint="https://account.aa.example.test/api/v1/oidc/users/{sub}",
             profile_sync_interval_seconds=5,
         ),
         device_flow_min_poll_interval_seconds=0,
@@ -295,48 +300,48 @@ async def test_oidc_avatar_and_profile_sync_throttling_clearing_and_desktop_inhe
 
         # 1. Initial Web /auth/me pulls picture + display_name from /oauth/userinfo.
         first = (await client.get("/auth/me", headers=oidc_hdr)).json()
-        assert first["avatar"] == "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=1111"
+        assert first["avatar"] == "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=1111"
         assert first["display_name"] == "OIDC User"
         assert verifier.userinfo_calls == 1
 
         # 2. Mutate upstream profile; within 5s interval, /auth/me serves cached profile without hitting IdP.
         verifier.userinfo_name = "Updated Name"
-        verifier.userinfo_picture = "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=2222"
+        verifier.userinfo_picture = "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=2222"
         cached = (await client.get("/auth/me", headers=oidc_hdr)).json()
-        assert cached["avatar"] == "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=1111"
+        assert cached["avatar"] == "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=1111"
         assert verifier.userinfo_calls == 1
 
         # 3. Advance clock past interval -> /auth/me syncs new name & avatar URL; subsequent cached call keeps it.
         now[0] += 6.0
         synced = (await client.get("/auth/me", headers=oidc_hdr)).json()
         assert synced["display_name"] == "Updated Name"
-        assert synced["avatar"] == "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=2222"
+        assert synced["avatar"] == "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=2222"
         assert verifier.userinfo_calls == 2
 
         # Old JWT still carries stale display_name, yet cached call must not revert synced display_name!
         still_fresh = (await client.get("/auth/me", headers=oidc_hdr)).json()
         assert still_fresh["display_name"] == "Updated Name"
-        assert still_fresh["avatar"] == "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=2222"
+        assert still_fresh["avatar"] == "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=2222"
 
         # 4. Desktop Device Flow inherits synced avatar immediately on poll AND refreshes via status_sync_endpoint.
         started = (await client.post("/auth/device/start", json={"access_level": "full"})).json()
         assert (await client.post("/auth/device/claim", json={"user_code": started["user_code"]}, headers=oidc_hdr)).status_code == 200
         polled = (await client.post("/auth/device/poll", json={"device_code": started["device_code"]})).json()
-        assert polled["user"]["avatar"] == "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=2222"
+        assert polled["user"]["avatar"] == "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=2222"
         assert polled["user"]["display_name"] == "Updated Name"
 
         desktop_hdr = {"Authorization": f"Bearer {polled['access_token']}"}
-        verifier.userinfo_picture = "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=3333"
+        verifier.userinfo_picture = "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=3333"
         now[0] += 6.0
         desktop_me = (await client.get("/auth/me", headers=desktop_hdr)).json()
-        assert desktop_me["avatar"] == "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=3333"
+        assert desktop_me["avatar"] == "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=3333"
         assert verifier.status_calls == 1
 
         # 5. Upstream failure fails open with cached avatar.
         verifier.userinfo_fail = True
         now[0] += 6.0
         fail_open = (await client.get("/auth/me", headers=oidc_hdr)).json()
-        assert fail_open["avatar"] == "https://account.agents-anywhere.com/api/v1/avatars/oidc_u1?v=3333"
+        assert fail_open["avatar"] == "https://account.aa.example.test/api/v1/avatars/oidc_u1?v=3333"
 
         # 6. Clearing picture upstream clears avatar in DB and API response.
         verifier.userinfo_fail = False
@@ -466,7 +471,7 @@ class _EntitlementLifecycleVerifier:
 
     async def public_config(self) -> OidcPublicConfig:
         return OidcPublicConfig(
-            issuer="https://account.agents-anywhere.com",
+            issuer="https://account.aa.example.test",
             client_id="aa-v3",
             scopes="openid profile email offline_access entitlements",
         )
@@ -474,7 +479,7 @@ class _EntitlementLifecycleVerifier:
     async def verify_token(self, token: str) -> VerifiedOidcIdentity:
         spec = self.jwt_tokens[token]
         return VerifiedOidcIdentity(
-            issuer="https://account.agents-anywhere.com",
+            issuer="https://account.aa.example.test",
             subject="oidc_ent_u1",
             email="ent@example.test",
             email_verified=True,
@@ -535,13 +540,15 @@ async def test_oidc_entitlements_lifecycle_across_login_downgrade_clear_and_devi
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         secret_key="oidc-entitlements-lifecycle-secret",
+            registration_open=True,
+            bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         public_origin="https://api.v3.example.test",
         web_origin="https://v3.example.test",
         auth_mode="oidc",
         oidc_auth=OidcAuthConfig(
-            issuer="https://account.agents-anywhere.com",
+            issuer="https://account.aa.example.test",
             client_id="aa-v3",
-            status_sync_endpoint="https://account.agents-anywhere.com/api/v1/oidc/users/{sub}",
+            status_sync_endpoint="https://account.aa.example.test/api/v1/oidc/users/{sub}",
             profile_sync_interval_seconds=60,
         ),
         previews=PreviewConfig(
@@ -730,6 +737,8 @@ async def test_local_mode_oauth_login_persists_and_clears_entitlements(
         database_url="sqlite+aiosqlite:///:memory:",
         redis_url="redis://localhost:6379/0",
         secret_key="local-oauth-entitlements-secret",
+            registration_open=True,
+            bootstrap_setup_token=TEST_BOOTSTRAP_SETUP_TOKEN,
         public_origin="https://api.v3.example.test",
         web_origin="https://v3.example.test",
         auth_mode="local",

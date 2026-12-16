@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -55,6 +56,120 @@ from aa_control.services.preview_service import PreviewCleanupWorker, PreviewSer
 from aa_control.services.push_service import PushService
 from aa_control.services.share_service import ShareService
 from aa_control.services.tunnel_service import TunnelService
+
+
+class RequestBodyLimitMiddleware:
+    """Reject oversized or over-nested request bodies before an endpoint parses them (P1-7, P2-9).
+
+    A declared ``Content-Length`` over the limit is answered before a single body byte is read, so an
+    attacker cannot make the server buffer a multi-gigabyte payload. Bodies sent without a length
+    (chunked uploads) are counted as they stream in and answered with 413 at the same threshold.
+
+    The response is written by this middleware rather than raised as an exception: FastAPI converts
+    any exception escaping the body read into a generic ``400 There was an error parsing the body``,
+    which would hide both the 413 status and the machine-readable code.
+    """
+
+    def __init__(self, app: Any, *, max_bytes: int, max_json_depth: int = 64) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+        self.max_json_depth = max_json_depth
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":  # websocket / lifespan pass straight through
+            await self.app(scope, receive, send)
+            return
+
+        headers = {key.lower(): value for key, value in scope.get("headers") or []}
+        declared = headers.get(b"content-length")
+        if declared is not None:
+            try:
+                declared_length = int(declared)
+            except (TypeError, ValueError):
+                await _send_error(send, 413, "payload_too_large", "invalid Content-Length header")
+                return
+            if declared_length > self.max_bytes:
+                await _send_error(
+                    send,
+                    413,
+                    "payload_too_large",
+                    f"request body exceeds the {self.max_bytes} byte limit",
+                )
+                return
+
+        answered = False
+
+        async def guarded_send(message: Any) -> None:
+            # Once the limit has been answered, the application's own (late) response is dropped.
+            if answered:
+                return
+            await send(message)
+
+        received = 0
+        is_json = b"json" in headers.get(b"content-type", b"").lower()
+        depth = 0
+        in_string = False
+        escaped = False
+
+        async def limited_receive() -> dict[str, Any]:
+            nonlocal answered, received, depth, in_string, escaped
+            message = await receive()
+            if message.get("type") != "http.request" or answered:
+                return message
+            body = message.get("body") or b""
+            received += len(body)
+            if received > self.max_bytes:
+                answered = True
+                await _send_error(
+                    send,
+                    413,
+                    "payload_too_large",
+                    f"request body exceeds the {self.max_bytes} byte limit",
+                )
+                return {"type": "http.disconnect"}
+            if is_json:
+                for byte in body:
+                    if in_string:
+                        if escaped:
+                            escaped = False
+                        elif byte == 0x5C:  # backslash
+                            escaped = True
+                        elif byte == 0x22:  # closing quote
+                            in_string = False
+                        continue
+                    if byte == 0x22:  # opening quote
+                        in_string = True
+                    elif byte in (0x7B, 0x5B):  # { [
+                        depth += 1
+                        if depth > self.max_json_depth:
+                            answered = True
+                            await _send_error(
+                                send,
+                                400,
+                                "payload_too_deep",
+                                f"request body is nested deeper than {self.max_json_depth} levels",
+                            )
+                            return {"type": "http.disconnect"}
+                    elif byte in (0x7D, 0x5D):  # } ]
+                        depth -= 1
+            return message
+
+        await self.app(scope, limited_receive, guarded_send)
+
+
+async def _send_error(send: Any, status: int, code: str, detail: str) -> None:
+    body = json.dumps({"code": code, "detail": detail}).encode("utf-8")
+    await send(
+        {
+            "type": "http.response.start",
+            "status": status,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode("ascii")),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body, "more_body": False})
 
 
 def create_app(
@@ -138,7 +253,15 @@ def create_app(
     )
     pool: RouterPoolPort = router_pool if router_pool is not None else MeshCallRouterPool(cfg.routers)
     owns_push_provider = push_provider is None
-    provider: PushProvider = push_provider if push_provider is not None else build_push_provider(cfg.push)
+    provider: PushProvider = (
+        push_provider
+        if push_provider is not None
+        else build_push_provider(
+            cfg.push,
+            web_push_allow_private_egress=cfg.web_push_allow_private_egress,
+            web_push_allowed_hosts=cfg.web_push_egress_allow_hosts,
+        )
+    )
 
     repo = ControlRepository(db_engine)
     admin_repo = AdminRepository(db_engine)
@@ -188,6 +311,10 @@ def create_app(
         android_route=android_push_route,  # type: ignore[arg-type]
         apns_live_activity_enabled=apns_live_activity_enabled,
         dedup_window_seconds=cfg.push_dedup_window_seconds,
+        max_clients_per_user=cfg.push_max_clients_per_user,
+        max_fanout_per_notification=cfg.push_max_fanout_per_notification,
+        web_push_allow_private_egress=cfg.web_push_allow_private_egress,
+        web_push_egress_allow_hosts=cfg.web_push_egress_allow_hosts,
     )
     mcp_service = McpService(
         settings=cfg,
@@ -221,6 +348,7 @@ def create_app(
         token_store=repo,
         max_attempts=cfg.push_max_attempts,
         base_backoff_seconds=cfg.push_base_backoff_seconds,
+        max_concurrency=cfg.push_worker_concurrency,
     )
     push_status = provider.status() if isinstance(provider, PlatformPushProvider) else {"provider": "custom"}
     drive_cleanup_worker = DriveCleanupWorker(
@@ -341,19 +469,42 @@ def create_app(
                 await _safe_close("db_engine", db_engine.dispose())
 
     app = FastAPI(title="Agents Anywhere v3 Control Plane", version=APP_VERSION, lifespan=lifespan)
+    # P1-7: cap buffered request bodies before any endpoint (or its JSON parser) sees them.
     app.add_middleware(
-        CORSMiddleware,
-        allow_origins=list(cfg.cors_origins),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        RequestBodyLimitMiddleware,
+        max_bytes=cfg.max_request_bytes,
+        max_json_depth=cfg.max_json_depth,
     )
+    if cfg.cors_origins:
+        # `*` cannot be combined with credentials; keeping credentials on would make the wildcard a
+        # reflected-any-origin hole for browser clients. An empty list means same-origin only, so the
+        # middleware is skipped entirely.
+        wildcard = "*" in cfg.cors_origins
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(cfg.cors_origins),
+            allow_credentials=not wildcard,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @app.exception_handler(ControlError)
     async def handle_control_error(_request: Request, exc: ControlError) -> JSONResponse:
         return JSONResponse(
             status_code=exc.http_status,
             content={"code": exc.code, "detail": exc.message},
+        )
+
+    @app.exception_handler(RecursionError)
+    async def handle_recursion_limit(_request: Request, _exc: RecursionError) -> JSONResponse:
+        # P2-9: a deeply nested JSON body used to surface as an unhandled 500 (and a stack-overflow
+        # risk). It is a malformed request, not a server fault.
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": "payload_too_deep",
+                "detail": "request body is nested too deeply",
+            },
         )
 
     app.state.settings = cfg

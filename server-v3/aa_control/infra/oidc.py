@@ -24,6 +24,11 @@ from aa_control.core.oidc import (
     verify_oidc_jwt_with_keys,
 )
 
+# Discovery is fetched while serving `/auth/config`, which every client hits on start-up. A dead IdP
+# must not block that call for the client's whole HTTP timeout, and must not be re-probed per request.
+_DISCOVERY_TIMEOUT_SECONDS = 3.0
+_DISCOVERY_ERROR_TTL_SECONDS = 15.0
+
 
 @dataclass(frozen=True)
 class UpstreamOidcProfile:
@@ -94,6 +99,9 @@ class OidcJwksVerifier:
         self._discovery_lock = asyncio.Lock()
         self._discovery: OidcDiscoveryDocument | None = None
         self._discovery_fetched_at: float = 0.0
+        # A failed discovery is cached for a short window. Without it every `/auth/config` request
+        # from every client re-paid the full connect timeout whenever the IdP was down.
+        self._discovery_error_at: float = 0.0
 
         self._jwks_lock = asyncio.Lock()
         self._keys_by_kid: dict[str, Any] = {}
@@ -106,10 +114,18 @@ class OidcJwksVerifier:
 
     async def public_config(self) -> OidcPublicConfig:
         doc: OidcDiscoveryDocument | None = None
+        discovery_ok: bool | None = None
         try:
             doc = await self._get_discovery()
+            discovery_ok = True
         except UpstreamUnavailableError:
             logger.warning("OIDC discovery unavailable while serving /auth/config issuer={}", self._config.issuer)
+            discovery_ok = False
+        # Deployments that pin every endpoint never need discovery; only report on it when the
+        # document is actually required to build a working login.
+        needs_discovery = not (
+            self._config.authorization_endpoint and self._config.token_endpoint
+        )
         return OidcPublicConfig(
             issuer=self._config.issuer,
             client_id=self._config.client_id,
@@ -119,6 +135,7 @@ class OidcJwksVerifier:
             userinfo_endpoint=self._config.userinfo_endpoint or (doc.userinfo_endpoint if doc else None),
             jwks_uri=self._config.jwks_uri or (doc.jwks_uri if doc else None),
             end_session_endpoint=self._config.end_session_endpoint or (doc.end_session_endpoint if doc else None),
+            discovery_ok=discovery_ok if needs_discovery else None,
         )
 
     async def fetch_userinfo(self, token: str) -> UpstreamOidcProfile | None:
@@ -305,6 +322,10 @@ class OidcJwksVerifier:
         now = self._clock()
         if self._discovery is not None and (now - self._discovery_fetched_at) < self._config.jwks_cache_ttl_seconds:
             return self._discovery
+        if self._discovery_error_at and (now - self._discovery_error_at) < _DISCOVERY_ERROR_TTL_SECONDS:
+            raise UpstreamUnavailableError(
+                f"OIDC discovery for {self._config.discovery_url} failed recently; backing off"
+            )
 
         async with self._discovery_lock:
             now = self._clock()
@@ -313,8 +334,16 @@ class OidcJwksVerifier:
                 and (now - self._discovery_fetched_at) < self._config.jwks_cache_ttl_seconds
             ):
                 return self._discovery
+            if self._discovery_error_at and (now - self._discovery_error_at) < _DISCOVERY_ERROR_TTL_SECONDS:
+                raise UpstreamUnavailableError(
+                    f"OIDC discovery for {self._config.discovery_url} failed recently; backing off"
+                )
             try:
-                resp = await self._http.get(self._config.discovery_url, headers={"Accept": "application/json"})
+                resp = await self._http.get(
+                    self._config.discovery_url,
+                    headers={"Accept": "application/json"},
+                    timeout=_DISCOVERY_TIMEOUT_SECONDS,
+                )
                 if resp.status_code >= 400:
                     raise UpstreamUnavailableError(
                         f"OIDC discovery returned HTTP {resp.status_code} from {self._config.discovery_url}"
@@ -337,13 +366,16 @@ class OidcJwksVerifier:
                 )
                 self._discovery = doc
                 self._discovery_fetched_at = self._clock()
+                self._discovery_error_at = 0.0
                 return doc
             except UpstreamUnavailableError:
+                self._discovery_error_at = self._clock()
                 if self._discovery is not None:
                     logger.warning("Using stale OIDC discovery cache for issuer={}", self._config.issuer)
                     return self._discovery
                 raise
             except Exception as exc:  # noqa: BLE001
+                self._discovery_error_at = self._clock()
                 if self._discovery is not None:
                     logger.warning("OIDC discovery refresh failed (serving stale cache): {}", exc)
                     return self._discovery

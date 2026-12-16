@@ -5,6 +5,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from aa_control.api.deps import current_user, get_push_service
+from aa_control.core.errors import NotConfiguredError
 from aa_control.core.models import (
     DeleteLiveActivityTokenResponse,
     DeleteMobilePushTokenResponse,
@@ -54,6 +55,8 @@ async def put_web_push_subscription(
     push: Annotated[PushService, Depends(get_push_service)],
 ) -> PutWebPushSubscriptionResponse:
     """Register or update a browser / PWA Web Push subscription for this client."""
+    if not push.vapid_public_key:
+        raise NotConfiguredError("web push is not configured", code="push_not_configured")
     client_id = await push.register_web_push_subscription(user_id=user.id, req=body)
     return PutWebPushSubscriptionResponse(client_id=client_id)
 
@@ -76,6 +79,15 @@ async def put_mobile_push_token(
     push: Annotated[PushService, Depends(get_push_service)],
 ) -> PutMobilePushTokenResponse:
     """Register or update a native Android / iOS push token (JPush registration_id or APNs token)."""
+    # A disabled delivery route silently dropped every notice, yet registration answered 200 while
+    # `GET /push/config` reported `disabled`. Fail loudly so clients can tell the user why nothing
+    # arrives instead of assuming push works on this deployment.
+    route = push.ios_route if body.platform == "ios" else push.android_route
+    if route == "disabled":
+        raise NotConfiguredError(
+            f"push delivery is not configured for platform {body.platform}",
+            code="push_not_configured",
+        )
     client_id, platform = await push.register_mobile_push_token(user_id=user.id, req=body)
     return PutMobilePushTokenResponse(client_id=client_id, platform=platform)  # type: ignore[arg-type]
 

@@ -26,6 +26,9 @@ users = Table(
     Column("password_hash", Text, nullable=False),
     Column("role", Text, nullable=False, server_default="member"),
     Column("disabled", Integer, nullable=False, server_default="0"),
+    # Bumped to invalidate every previously issued access token (global sign-out, admin disable,
+    # password change). JWTs carry the value as their `ver` claim and are rejected on mismatch.
+    Column("token_version", Integer, nullable=False, server_default="0"),
     Column("email", Text),
     Column("email_verified_at", Text),
     Column("display_name", Text, nullable=False, server_default=""),

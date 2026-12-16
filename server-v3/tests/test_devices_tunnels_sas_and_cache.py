@@ -18,6 +18,7 @@ from aa_control.core.models import (
     PresenceSessionDigest,
 )
 from aa_control.core.utc import utc_now_iso
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 VALID_E2E_KEY = "A" * 43
 
@@ -25,7 +26,7 @@ VALID_E2E_KEY = "A" * 43
 async def _register_user(client: httpx.AsyncClient, email: str) -> dict:
     resp = await client.post(
         "/auth/register",
-        json={"email": email, "password": "password-1234", "display_name": "Tester"},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": "password-1234", "display_name": "Tester"},
     )
     assert resp.status_code == 200
     return resp.json()
@@ -460,7 +461,7 @@ def test_fanout_and_presence_preserve_archived_and_hidden_session_flags() -> Non
     from aa_control.services.fanout_service import _normalize_aap_sessions
 
     normalized = _normalize_aap_sessions(
-        device_id="dev_1",
+        device_id="dev_0001",
         raw_sessions={
             "sessions": [
                 {
@@ -491,9 +492,9 @@ def test_fanout_and_presence_preserve_archived_and_hidden_session_flags() -> Non
     assert normalized.projects == []
 
     digest = _presence_to_digest(
-        "dev_1",
+        "dev_0001",
         PresenceReport(
-            device_id="dev_1",
+            device_id="dev_0001",
             platform="macos",
             connector_version="3.0.0",
             mode_hint="normal",

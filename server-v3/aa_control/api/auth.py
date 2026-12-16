@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -65,8 +65,30 @@ def _client_host(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
+def _optional_bearer(authorization: str | None) -> str | None:
+    """Best-effort Bearer extraction for endpoints that stay usable without a token."""
+    if not authorization:
+        return None
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    cleaned = token.strip()
+    return cleaned or None
+
+
 @router.get("/auth/config", response_model=AuthConfigResponse)
-async def auth_config(auth: Annotated[AuthService, Depends(get_auth_service)]) -> AuthConfigResponse:
+async def auth_config(
+    request: Request,
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> AuthConfigResponse:
+    # This endpoint is unauthenticated and touches the database (user count) and Redis (rate limit),
+    # so it needs its own bucket instead of being a free probe.
+    await auth.enforce_rate_limit(
+        bucket=f"auth-config:{_client_host(request)}",
+        limit=120,
+        window_seconds=60,
+        message="auth config rate limit exceeded",
+    )
     return await auth.auth_config()
 
 
@@ -101,8 +123,21 @@ async def refresh(
 async def logout(
     payload: LogoutRequest,
     auth: Annotated[AuthService, Depends(get_auth_service)],
+    authorization: str | None = Header(default=None),
 ) -> OkResponse:
-    await auth.logout(payload.refresh_token)
+    # The refresh token is always revoked; the caller's current access token (when presented) is
+    # also denied in Redis so it stops working immediately instead of at its `exp` (M2).
+    await auth.logout(payload.refresh_token, access_token=_optional_bearer(authorization))
+    return OkResponse(ok=True)
+
+
+@router.post("/auth/logout-all", response_model=OkResponse)
+async def logout_all(
+    session: Annotated[AuthenticatedUserSession, Depends(require_full_user_session)],
+    auth: Annotated[AuthService, Depends(get_auth_service)],
+) -> OkResponse:
+    """Sign out every device of the calling account (revokes all refresh + access tokens)."""
+    await auth.logout_all(user_id=session.user.id)
     return OkResponse(ok=True)
 
 
@@ -125,6 +160,7 @@ async def me(
 @router.post("/auth/device/start", response_model=DeviceAuthStartResponse)
 async def device_auth_start(
     request: Request,
+    session: Annotated[AuthenticatedUserSession | None, Depends(optional_full_user_session)],
     auth: Annotated[AuthService, Depends(get_auth_service)],
     payload: DeviceAuthStartRequest | None = None,
 ) -> DeviceAuthStartResponse:
@@ -133,6 +169,9 @@ async def device_auth_start(
         req=payload or DeviceAuthStartRequest(),
         origin_fallback=public_origin(request),
         rate_key=client_host,
+        # P2-12: when the requesting client is already signed in, bind the flow to that account so an
+        # unrelated signed-in user cannot claim it.
+        initiator_user_id=session.user.id if session is not None else None,
     )
 
 

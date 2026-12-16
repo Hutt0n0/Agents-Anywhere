@@ -123,7 +123,7 @@ def test_build_apns_live_activity_payload_enforces_e2ee_redline() -> None:
         client_id="ios-client-1",
         platform="ios_live_activity",
         push_token="deadbeef02",
-        device_id="dev_enc",
+        device_id="dev_enc_x",
         event_type="approval",
         encrypted_device=True,
         title="SECRET PROMPT TITLE",
@@ -233,7 +233,7 @@ async def test_push_service_live_activity_register_fanout_e2ee_and_410_cleanup()
     repo = _FakeRepo(
         {
             "dev_norm": _FakeDevice(id="dev_norm", user_id="u1", name="Mac Studio", mode_hint="normal"),
-            "dev_enc": _FakeDevice(id="dev_enc", user_id="u1", name="Secret Mac", mode_hint="encrypted"),
+            "dev_enc_x": _FakeDevice(id="dev_enc_x", user_id="u1", name="Secret Mac", mode_hint="encrypted"),
         }
     )
     service = PushService(repo=repo, redis_store=redis_store, dedup_window_seconds=0)  # type: ignore[arg-type]
@@ -264,7 +264,7 @@ async def test_push_service_live_activity_register_fanout_e2ee_and_410_cleanup()
             client_id="ios-1",
             activity_id="act-enc-1",
             push_token="token_enc_1",
-            device_id="dev_enc",
+            device_id="dev_enc_x",
             session_id="should-be-stripped",
             encrypted=False,
             device_name="Secret Mac",
@@ -274,7 +274,7 @@ async def test_push_service_live_activity_register_fanout_e2ee_and_410_cleanup()
             apns_environment="sandbox",
         ),
     )
-    stored_enc = await redis_store.list_live_activities(user_id="u1", device_id="dev_enc", session_id=None)
+    stored_enc = await redis_store.list_live_activities(user_id="u1", device_id="dev_enc_x", session_id=None)
     assert len(stored_enc) == 1
     assert stored_enc[0]["encrypted"] is True
     assert stored_enc[0]["session_id"] is None
@@ -312,11 +312,11 @@ async def test_push_service_live_activity_register_fanout_e2ee_and_410_cleanup()
 
     # 5. Encrypted notify fans out to wildcard encrypted Live Activity with stripped content
     #    and uses the latest authoritative device.name even if the device was renamed after Live Activity start.
-    repo._devices["dev_enc"].name = "Renamed Encrypted Mac"
+    repo._devices["dev_enc_x"].name = "Renamed Encrypted Mac"
     ack_enc = await service.notify_from_device(
-        authenticated_device_id="dev_enc",
+        authenticated_device_id="dev_enc_x",
         req=PushNotificationRequest(
-            device_id="dev_enc",
+            device_id="dev_enc_x",
             event_type="approval",
             session_id="ignored",
             title="ignored",

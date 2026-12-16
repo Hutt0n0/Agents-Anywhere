@@ -12,6 +12,7 @@ from aa_control.app import create_app
 from aa_control.core.models import PresenceReport, PresignedHttpTarget
 from aa_control.core.utc import utc_now_iso
 from aa_control.infra.object_store import StoredObjectMeta
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 
 class FakeObjectStore:
@@ -87,7 +88,7 @@ def _make_drive_app(settings, db_engine, redis_client, router_pool, push_provide
 async def _register_user(client: httpx.AsyncClient, email: str) -> tuple[dict, dict[str, str]]:
     res = await client.post(
         "/auth/register",
-        json={"email": email, "password": "password-1234", "display_name": email.split("@")[0]},
+        json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": email, "password": "password-1234", "display_name": email.split("@")[0]},
     )
     assert res.status_code == 200, res.text
     body = res.json()

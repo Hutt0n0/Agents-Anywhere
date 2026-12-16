@@ -591,6 +591,10 @@ class AdminRepository:
         if password_hash is not None:
             values["password_hash"] = password_hash
         u = schema.users
+        if disabled is True or password_hash is not None:
+            # Disabling an account or resetting its password must invalidate already-issued access
+            # tokens immediately; otherwise they stay usable until `AA_CONTROL_ACCESS_TOKEN_TTL`.
+            values["token_version"] = u.c.token_version + 1
         async with self._engine.begin() as conn:
             res = await conn.execute(update(u).where(u.c.id == user_id).values(**values))
             if res.rowcount == 0:

@@ -16,7 +16,10 @@ from loguru import logger
 
 from aa_control.core.assistant import is_first_party_oidc_session
 from aa_control.core.auth import (
+    PASSWORD_ALGORITHM,
     AccessLevel,
+    access_token_remaining_ttl,
+    access_token_version,
     create_access_token,
     format_client_principal,
     format_device_principal,
@@ -26,6 +29,7 @@ from aa_control.core.auth import (
     hash_secret_digest,
     is_self_signed_jwt_header,
     normalize_device_user_code,
+    password_hash_needs_rehash,
     verify_access_token,
     verify_password,
     verify_secret_digest,
@@ -70,6 +74,17 @@ from aa_control.infra.db.repositories import ControlRepository, DeviceRow, UserR
 from aa_control.infra.oidc import OidcVerifierPort
 from aa_control.infra.redis_store import DeviceFlowRecord, MobileLoginRecord, RedisControlStore
 from aa_control.infra.router_pool import RouterPoolPort
+
+
+def _dummy_password_hash(iterations: int) -> str:
+    """Well-formed PBKDF2 record used to spend the same work for unknown accounts (P1-3).
+
+    It never matches a password (the digest is all zeroes); its only purpose is that
+    :func:`verify_password` performs the same key derivation whether or not the email exists. The
+    work factor mirrors the configured target so the timing of an unknown account stays comparable
+    to a real one.
+    """
+    return f"{PASSWORD_ALGORITHM}${max(1, int(iterations))}$aa-control-login-timing${'A' * 43}"
 
 
 @dataclass(frozen=True)
@@ -187,6 +202,7 @@ class AuthService:
                 auth_mode="oidc",
                 needs_bootstrap=False,
                 registration_open=False,
+                device_sharing_enabled=self._settings.device_sharing_enabled,
                 oauth_enabled=True,
                 oauth_provider_label=self._settings.oidc_auth.provider_label,
                 oidc=await self._oidc.public_config(),
@@ -196,11 +212,17 @@ class AuthService:
                 server_time=utc_now_iso(),
             )
         needs_bootstrap = (await self._repo.count_users()) == 0
+        # P0-1: "this instance has no accounts yet" is only actionable — and only safe to disclose —
+        # when the operator configured a setup token. Without one the bootstrap registration is
+        # refused, so advertising an open first-run form would just leak deployment state.
+        has_setup_token = bool((self._settings.bootstrap_setup_token or "").strip())
+        needs_bootstrap = needs_bootstrap and has_setup_token
         provider = self._settings.oauth_provider
         return AuthConfigResponse(
             auth_mode="local",
             needs_bootstrap=needs_bootstrap,
             registration_open=await self._is_registration_open(),
+            device_sharing_enabled=self._settings.device_sharing_enabled,
             oauth_enabled=provider is not None,
             oauth_provider_label=provider.label if provider is not None else None,
             oidc=None,
@@ -241,11 +263,21 @@ class AuthService:
 
         user_count = await self._repo.count_users()
         if user_count == 0:
-            if self._settings.bootstrap_setup_token:
-                if not req.setup_token or not hmac.compare_digest(
-                    req.setup_token, self._settings.bootstrap_setup_token
-                ):
-                    raise UnauthenticatedError("invalid or missing setup token")
+            # P0-1: the empty-database bootstrap creates an admin, so it must be gated by a server-side
+            # secret. Previously an unset AA_CONTROL_SETUP_TOKEN skipped the check entirely and let the
+            # first anonymous caller claim admin.
+            setup_token = (self._settings.bootstrap_setup_token or "").strip()
+            if not setup_token:
+                raise ForbiddenError(
+                    "this instance has no accounts yet and no AA_CONTROL_SETUP_TOKEN is configured; "
+                    "set a setup token to create the first administrator",
+                    code="bootstrap_requires_setup_token",
+                )
+            if not req.setup_token or not hmac.compare_digest(req.setup_token.strip(), setup_token):
+                raise UnauthenticatedError(
+                    "invalid or missing setup token",
+                    code="invalid_setup_token",
+                )
             role = "admin"
         else:
             if not await self._is_registration_open():
@@ -290,12 +322,23 @@ class AuthService:
                 message="too many login attempts for this account",
             )
         user = await self._repo.get_user_by_email(email)
-        if user is None or not user.password_hash:
+        # P1-3: always run one PBKDF2 verification, and only then decide the outcome. Comparing a
+        # missing account (~2ms) against an existing one (~12ms) let an attacker enumerate accounts,
+        # and returning "disabled" before checking the password leaked that the account exists.
+        stored_hash = (
+            user.password_hash
+            if user is not None and user.password_hash
+            else _dummy_password_hash(self._settings.password_iterations)
+        )
+        password_ok = verify_password(
+            req.password, stored_hash, iterations=self._settings.password_iterations
+        )
+        if user is None or not user.password_hash or not password_ok or user.disabled:
             raise UnauthenticatedError("invalid email or password")
-        if user.disabled:
-            raise ForbiddenError("account is disabled", code="account_disabled")
-        if not verify_password(req.password, user.password_hash, iterations=self._settings.password_iterations):
-            raise UnauthenticatedError("invalid email or password")
+        # M14: transparently re-hash at the current work factor (legacy 3-field records and records
+        # created with a lower `AA_CONTROL_PASSWORD_ITERATIONS`). Failures here must never block a
+        # login that already authenticated successfully.
+        await self._maybe_upgrade_password_hash(user=user, password=req.password)
         return await self._issue_account_session(
             user=user,
             client_id=req.client_id,
@@ -304,6 +347,23 @@ class AuthService:
             entitlements_override=self._effective_entitlements_for_user(user),
             plan_override=user.plan,
         )
+
+    async def _maybe_upgrade_password_hash(self, *, user: UserRow, password: str) -> None:
+        """Rehash a verified password when its record is legacy or below the current work factor."""
+        target = int(self._settings.password_iterations)
+        if not password_hash_needs_rehash(user.password_hash, target_iterations=target):
+            return
+        try:
+            upgraded = hash_password(password, iterations=target)
+            # Compare-and-swap on the old record: concurrent logins rehash once, and an admin
+            # password reset that lands in between is never overwritten by this stale rehash.
+            await self._repo.update_user_password_hash(
+                user.id,
+                upgraded,
+                expected_hash=user.password_hash,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("password rehash-on-login failed for user={}: {}", user.id, exc)
 
     async def refresh(self, refresh_token: str, *, rate_key: str | None = None) -> AuthTokenResponse:
         """Rotate a server-issued refresh token (supported in BOTH local and oidc modes for Device Flow tokens)."""
@@ -343,9 +403,57 @@ class AuthService:
             touch_client=False,
         )
 
-    async def logout(self, refresh_token: str) -> bool:
-        """Revoke a server-issued refresh token (supported in BOTH local and oidc modes)."""
-        return await self._repo.revoke_refresh_token(hash_secret_digest(refresh_token))
+    async def logout(self, refresh_token: str, *, access_token: str | None = None) -> bool:
+        """Revoke a server-issued refresh token (supported in BOTH local and oidc modes).
+
+        When the caller also presents its current access token, that single token is denied
+        immediately in Redis instead of staying usable until it expires (M2).
+        """
+        revoked = await self._repo.revoke_refresh_token(hash_secret_digest(refresh_token))
+        if access_token:
+            await self.revoke_access_token(access_token)
+        return revoked
+
+    async def revoke_access_token(self, token: str) -> bool:
+        """Deny one access token until its own ``exp`` via the Redis deny-list.
+
+        The token is only *parsed* here (signature + expiry), never re-authorized: logout must work
+        for a token that is otherwise still valid, and for a token that was already superseded.
+        """
+        payload = verify_access_token(
+            secret_key=self._settings.secret_key,
+            token=token,
+            expected_type="user",
+        )
+        if payload is None:
+            return False
+        jti = payload.get("jti")
+        if not isinstance(jti, str) or not jti:
+            # Tokens minted before `jti` existed cannot be denied individually; they keep the
+            # (bounded) remaining lifetime and are still killed by `logout-all`.
+            return False
+        remaining = access_token_remaining_ttl(payload)
+        if remaining <= 0:
+            return False
+        return await self._redis.revoke_access_token(jti, ttl_seconds=remaining)
+
+    async def logout_all(self, *, user_id: str) -> bool:
+        """Sign out every device of one account.
+
+        Revokes all refresh tokens and bumps ``users.token_version``, which invalidates every access
+        token ever issued to that account (the JWT ``ver`` claim no longer matches).
+        """
+        await self._repo.revoke_all_refresh_tokens_for_user(user_id)
+        version = await self._repo.bump_user_token_version(user_id)
+        if version is None:
+            return False
+        await self._repo.record_audit(
+            user_id=user_id,
+            actor=f"user:{user_id}",
+            action="auth.logout_all",
+            metadata={"token_version": version},
+        )
+        return True
 
     # ------------------------------------------------------------------
     # Unified RFC 8628 Device Flow (spec §3, works in local & oidc modes)
@@ -357,6 +465,7 @@ class AuthService:
         req: DeviceAuthStartRequest,
         origin_fallback: str,
         rate_key: str,
+        initiator_user_id: str | None = None,
     ) -> DeviceAuthStartResponse:
         allowed = await self._redis.check_rate_limit(
             bucket=f"device-flow-start:{rate_key}",
@@ -387,6 +496,8 @@ class AuthService:
                 expires_at_iso=expires_at_iso,
                 interval=interval,
                 last_poll_at_unix=0.0,
+                initiator_user_id=initiator_user_id,
+                client_id=(req.client_id or "").strip() or None,
             )
             if await self._redis.create_device_flow(record, ttl_seconds=ttl):
                 user_code = candidate
@@ -444,6 +555,58 @@ class AuthService:
             status=status,  # type: ignore[arg-type]
         )
 
+    async def _assert_device_flow_claim_binding(
+        self,
+        *,
+        record: DeviceFlowRecord,
+        claimant_user_id: str,
+    ) -> None:
+        """Refuse a claim that does not belong to the flow's initiator (P2-12).
+
+        A device authorization code used to be claimable by *any* signed-in account: whoever typed the
+        ``user_code`` decided which account the polling connector would receive. Binding the flow to
+        the requesting context removes that cross-account grab:
+
+        * a flow started by an authenticated client may only be claimed by that same account;
+        * a flow that names its ``client_id`` may only be claimed by the account that owns that client.
+
+        Flows that carry no binding at all (a connector's first-ever login, which by definition has no
+        account yet) stay claimable — the residual "code handed to the wrong person" risk is inherent
+        to RFC 8628 and is closed by setting ``AA_CONTROL_DEVICE_FLOW_REQUIRE_CLAIM_BINDING=1``, which
+        refuses unbound claims outright.
+        """
+        if record.initiator_user_id and record.initiator_user_id != claimant_user_id:
+            logger.warning(
+                "device flow claim refused: user={} attempted to claim a flow started by user={}",
+                claimant_user_id,
+                record.initiator_user_id,
+            )
+            raise ForbiddenError(
+                "this authorization code was started by another account",
+                code="claim_context_mismatch",
+            )
+        if record.client_id:
+            client = await self._repo.get_client(record.client_id)
+            if client is not None and client.user_id != claimant_user_id:
+                logger.warning(
+                    "device flow claim refused: user={} attempted to claim client={} owned by another account",
+                    claimant_user_id,
+                    record.client_id,
+                )
+                raise ForbiddenError(
+                    "this authorization code belongs to another account's client",
+                    code="claim_context_mismatch",
+                )
+        if not record.initiator_user_id and not record.client_id:
+            if self._settings.device_flow_require_claim_binding:
+                logger.warning(
+                    "device flow claim refused: strict binding is enabled but the flow has no initiator"
+                )
+                raise ForbiddenError(
+                    "unbound device authorization codes are disabled on this server",
+                    code="claim_binding_required",
+                )
+
     async def claim_device_flow(
         self,
         *,
@@ -469,6 +632,8 @@ class AuthService:
             raise ConflictError("authorization code has already been claimed", code="already_claimed")
         if record.status != "pending":
             raise ControlError("authorization code is no longer valid", code="expired_token", http_status=410)
+
+        await self._assert_device_flow_claim_binding(record=record, claimant_user_id=user.id)
 
         # Pull fresh entitlements & profile from OAuth when approving a new Desktop/CLI login.
         if self._settings.auth_mode == "oidc" and self._oidc is not None and self._settings.oidc_auth is not None:
@@ -875,6 +1040,17 @@ class AuthService:
         session = await self.authenticate_access_token_session(token)
         return session.user
 
+    async def _assert_access_token_active(self, payload: Mapping[str, Any]) -> None:
+        """Single-session revocation check shared by every access-token consumer.
+
+        All user access tokens are authenticated by :meth:`authenticate_access_token_session`, so
+        putting the deny-list lookup there keeps ``/auth/me``, ``/auth/router-token``, MCP consent,
+        admin, drive and sharing endpoints on one code path instead of scattering the check.
+        """
+        jti = payload.get("jti")
+        if isinstance(jti, str) and jti and await self._redis.is_access_token_revoked(jti):
+            raise UnauthenticatedError("access token has been revoked")
+
     async def authenticate_access_token_session(self, token: str) -> AuthenticatedUserSession:
         # 1. Server-issued HS256 JWT (used by local logins AND by Device Flow `device`/`full` tokens in BOTH modes).
         if self._settings.auth_mode == "local" or is_self_signed_jwt_header(token):
@@ -884,9 +1060,14 @@ class AuthService:
                 expected_type="user",
             )
             if payload is not None:
+                await self._assert_access_token_active(payload)
                 user = await self._repo.get_user_by_id(str(payload["sub"]))
                 if user is None or user.disabled:
                     raise UnauthenticatedError("account is unavailable")
+                if access_token_version(payload) != user.token_version:
+                    # Global revocation: `logout-all`, a password change, or an admin disabling the
+                    # account bumped the counter, so every token issued before it is dead.
+                    raise UnauthenticatedError("access token has been revoked")
                 raw_lvl = str(payload.get("lvl") or "full").strip().lower()
                 access_level: AccessLevel = "device" if raw_lvl == "device" else "full"
                 kind = str(payload.get("kind") or "").strip().lower()
@@ -914,6 +1095,18 @@ class AuthService:
         # Once authoritative /oauth/userinfo or status-sync has updated the profile (on ANY worker),
         # don't let stale JWT claims revert it.
         prefer_synced_profile = await self._has_synced_oidc_profile(identity.subject)
+        # Registration closed (the default) means the OIDC identity provider must not mint accounts
+        # here either: `upsert_oidc_user` both creates and updates, so a brand-new `(issuer, subject)`
+        # would silently JIT-provision a shadow account. Look the account up first and refuse only
+        # when it does not exist — an existing account keeps logging in, role/email/entitlement sync
+        # included.
+        if await self._repo.get_user_by_oidc(issuer=identity.issuer, subject=identity.subject) is None:
+            if not await self._is_registration_open():
+                raise ForbiddenError(
+                    "this server does not allow new accounts; ask the administrator to create one "
+                    "before signing in with this identity",
+                    code="registration_closed",
+                )
         user = await self._repo.upsert_oidc_user(
             issuer=identity.issuer,
             subject=identity.subject,
@@ -1547,6 +1740,9 @@ class AuthService:
                 platform=client_platform,
                 label=client_label,
                 update_push_token=False,
+                # Signing in on a shared browser legitimately reuses that profile's client_id; the
+                # previous account's push subscription is dropped and never inherited (P1-5).
+                allow_rebind=True,
             )
         raw_refresh = generate_opaque_token("aart_")
         expires_at = int(time.time()) + self._settings.refresh_token_ttl_seconds
@@ -1562,6 +1758,7 @@ class AuthService:
             user_id=user.id,
             expires_in=self._settings.access_token_ttl_seconds,
             access_level=access_level,
+            token_version=user.token_version,
             extra={"cid": resolved_client_id},
         )
         entitlements = (

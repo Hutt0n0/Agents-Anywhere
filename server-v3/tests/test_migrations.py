@@ -149,4 +149,22 @@ def test_alembic_v3_1_upgrade_and_downgrade(tmp_path: Path) -> None:
         command.upgrade(cfg, "head")
         assert {"device_shares", "device_share_invites"} <= set(inspect(conn).get_table_names())
 
+        # Incremental v3_9 -> v3_10 -> v3_9 -> head check (users.token_version for global token revocation).
+        command.downgrade(cfg, "v3_9")
+        user_cols_v3_9 = {col["name"] for col in inspect(conn).get_columns("users")}
+        assert "token_version" not in user_cols_v3_9
+
+        command.upgrade(cfg, "v3_10")
+        token_version_col = next(
+            col for col in inspect(conn).get_columns("users") if col["name"] == "token_version"
+        )
+        assert token_version_col["nullable"] is False
+        assert str(token_version_col["default"]).strip("'\"") == "0"
+
+        command.downgrade(cfg, "v3_9")
+        assert "token_version" not in {col["name"] for col in inspect(conn).get_columns("users")}
+
+        command.upgrade(cfg, "head")
+        assert "token_version" in {col["name"] for col in inspect(conn).get_columns("users")}
+
     sync_engine.dispose()

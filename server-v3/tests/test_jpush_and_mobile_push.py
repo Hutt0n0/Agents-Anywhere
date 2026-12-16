@@ -34,6 +34,7 @@ from aa_control.infra.push import (
     PushTokenInvalidError,
 )
 from aa_control.infra.push.payload import build_apns_payload, build_jpush_payload, build_notice
+from tests.conftest import TEST_BOOTSTRAP_SETUP_TOKEN
 
 
 def _sample_envelope(
@@ -446,13 +447,13 @@ async def test_mobile_push_token_http_api_and_end_to_end_jpush_delivery(
             u1 = (
                 await client.post(
                     "/auth/register",
-                    json={"email": "u1@example.test", "password": "password1234", "display_name": "U1"},
+                    json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "u1@example.test", "password": "password1234", "display_name": "U1"},
                 )
             ).json()
             u2 = (
                 await client.post(
                     "/auth/register",
-                    json={"email": "u2@example.test", "password": "password1234", "display_name": "U2"},
+                    json={"setup_token": TEST_BOOTSTRAP_SETUP_TOKEN, "email": "u2@example.test", "password": "password1234", "display_name": "U2"},
                 )
             ).json()
             h1 = {"Authorization": f"Bearer {u1['access_token']}"}

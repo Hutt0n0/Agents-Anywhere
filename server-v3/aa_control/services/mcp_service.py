@@ -638,6 +638,7 @@ class McpService:
         code_challenge_method: str,
         approved_scopes: list[str],
         device_ids: list[str],
+        all_devices: bool = False,
     ) -> str:
         await self._validate_client_redirect(client_id, redirect_uri)
         if code_challenge_method != "S256" or len(code_challenge) < 43:
@@ -648,14 +649,21 @@ class McpService:
 
         # Validate device_ids: only user-owned normal-mode devices are allowed.
         user_devices = {d.id: d for d in await self._repo.list_devices_for_user(user_id)}
-        filtered_devices: list[str] = []
-        for did in device_ids:
-            dev = user_devices.get(did)
-            if dev is None:
-                raise NotFoundError(f"device {did} not found")
-            if dev.mode_hint == "encrypted":
-                raise ForbiddenError(f"encrypted device {did} cannot be granted to MCP")
-            filtered_devices.append(did)
+        filtered_devices: list[str] | None
+        if all_devices:
+            # Explicit opt-in to "every normal device". Stored as a JSON null so an empty list can keep
+            # meaning "no devices" (P2-11).
+            filtered_devices = None
+        else:
+            selected: list[str] = []
+            for did in device_ids:
+                dev = user_devices.get(did)
+                if dev is None:
+                    raise NotFoundError(f"device {did} not found")
+                if dev.mode_hint == "encrypted":
+                    raise ForbiddenError(f"encrypted device {did} cannot be granted to MCP")
+                selected.append(did)
+            filtered_devices = selected
 
         raw_code = generate_opaque_token("aamcpc_", 24)
         await self._repo.create_mcp_auth_code(
@@ -706,7 +714,8 @@ class McpService:
                 "grant_id": grant.id,
                 "client_id": client.client_id,
                 "scopes": grant.scopes,
-                "device_ids": grant.device_ids,
+                "device_ids": grant.device_ids if grant.device_ids is not None else [],
+                "all_devices": grant.device_ids is None,
             },
         )
         return {
@@ -734,7 +743,10 @@ class McpService:
                 "client_id": g.client_id,
                 "client_name": g.client_name,
                 "scopes": g.scopes,
-                "device_ids": g.device_ids,
+                # ``all_devices`` distinguishes "explicitly every device" from "no devices" now that an
+                # empty list is meaningful (P2-11).
+                "device_ids": g.device_ids if g.device_ids is not None else [],
+                "all_devices": g.device_ids is None,
                 "expires_at": g.expires_at,
                 "revoked_at": g.revoked_at,
                 "created_at": g.created_at,
@@ -853,7 +865,10 @@ class McpService:
         if required_scope not in grant.scopes:
             raise ForbiddenError(f"MCP grant lacks required scope '{required_scope}'")
 
-        allowed_ids = set(grant.device_ids) if grant.device_ids else None
+        # P2-11: fail closed. ``None`` is the explicit "every normal device" grant; an empty list is a
+        # grant that covers no device. Treating ``[]`` as "all devices" turned a narrow consent choice
+        # into full-account access.
+        allowed_ids = None if grant.device_ids is None else set(grant.device_ids)
         actor = f"mcp:{grant.client_name}"
 
         if tool_name == "list_devices":

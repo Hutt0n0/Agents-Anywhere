@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import secrets
+import socket
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable, Sequence
 from urllib.parse import urlparse
 
 import httpx
@@ -19,6 +21,12 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from loguru import logger
 
 from aa_control.core.config import WebPushConfig
+from aa_control.core.egress import (
+    EgressBlockedError,
+    parse_host_literal,
+    validate_egress_target,
+    validate_resolved_addresses,
+)
 from aa_control.core.push import (
     b64url_decode,
     b64url_encode,
@@ -37,6 +45,18 @@ VAPID_JWT_LIFETIME_SECONDS = 12 * 3600
 DEFAULT_RECORD_SIZE = 4096
 # RFC 8030 §5.4: Topic must be <= 32 URL-safe base64 characters.
 _TOPIC_RE = re.compile(r"^[A-Za-z0-9_-]{1,32}$")
+
+# DNS answers are cached briefly so a fan-out does not re-resolve the same push service per notice,
+# while still re-checking often enough that a rebinding switch is caught.
+_RESOLVE_TTL_SECONDS = 60.0
+_RESOLVE_TIMEOUT_SECONDS = 3.0
+
+HostResolver = Callable[[str], Awaitable[Sequence[str]]]
+
+
+async def _default_host_resolver(host: str) -> Sequence[str]:
+    infos = await asyncio.to_thread(socket.getaddrinfo, host, 443, 0, socket.SOCK_STREAM)
+    return tuple({info[4][0] for info in infos})
 
 
 def load_vapid_private_key(raw: str) -> ec.EllipticCurvePrivateKey:
@@ -173,9 +193,16 @@ class WebPushSender:
         *,
         http_client: httpx.AsyncClient | None = None,
         clock: Callable[[], float] = time.time,
+        allow_private_egress: bool = False,
+        allowed_egress_hosts: Sequence[str] = (),
+        resolver: HostResolver | None = None,
     ) -> None:
         self._cfg = config
         self._clock = clock
+        self._allow_private_egress = allow_private_egress
+        self._allowed_egress_hosts = tuple(item for item in allowed_egress_hosts if item.strip())
+        self._resolver: HostResolver = resolver or _default_host_resolver
+        self._resolve_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
         self._private_key = load_vapid_private_key(config.vapid_private_key)
         derived_pub = derive_vapid_public_key_b64url(self._private_key)
         if config.vapid_public_key is not None:
@@ -236,12 +263,69 @@ class WebPushSender:
 
     async def send(self, envelope: PushDeliveryEnvelope) -> None:
         endpoint, headers, body = self.build_request(envelope)
+        # Second SSRF check, immediately before the request: registration-time validation cannot see
+        # a hostname that has since been re-pointed at a loopback or metadata address.
+        await self._guard_outbound_target(endpoint)
         try:
             resp = await self._http.post(endpoint, headers=headers, content=body)
         except httpx.HTTPError as exc:
             # Never include the exception text: it may embed the push subscription endpoint URL.
             raise PushRetryableError(f"web_push transport error: {type(exc).__name__}") from None
         self._classify(resp)
+
+    async def _guard_outbound_target(self, endpoint: str) -> None:
+        """Refuse to POST to a private, loopback, or metadata destination.
+
+        The subscription endpoint is chosen by the browser, so a delivery is an SSRF sink. The guard
+        deliberately fails *closed but quiet*: the job is dropped as permanent (no retry storm) and
+        the blocked target is logged without the URL, which would leak the subscription secret.
+        """
+        try:
+            host = validate_egress_target(
+                endpoint,
+                allow_private=self._allow_private_egress,
+                allowed_hosts=self._allowed_egress_hosts,
+            )
+        except EgressBlockedError as exc:
+            logger.error("web_push delivery blocked by egress guard: {}", exc)
+            raise PushPermanentError("web_push endpoint is a blocked destination") from None
+        if self._allow_private_egress or not host:
+            return
+        if host in {item.strip().lower().rstrip(".") for item in self._allowed_egress_hosts}:
+            return
+        if parse_host_literal(host) is not None:
+            # Already validated as a literal public address above.
+            return
+        addresses = await self._resolve_host(host)
+        if not addresses:
+            # Unresolvable right now: let the HTTP client report its own transport error rather than
+            # inventing a security verdict from a DNS outage.
+            return
+        try:
+            validate_resolved_addresses(
+                addresses,
+                allow_private=self._allow_private_egress,
+                allowed_hosts=self._allowed_egress_hosts,
+            )
+        except EgressBlockedError as exc:
+            logger.error(
+                "web_push delivery blocked: host {} resolves to a non-public address: {}", host, exc
+            )
+            raise PushPermanentError("web_push endpoint resolves to a blocked address") from None
+
+    async def _resolve_host(self, host: str) -> tuple[str, ...]:
+        now = self._clock()
+        cached = self._resolve_cache.get(host)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        try:
+            answers = tuple(
+                await asyncio.wait_for(self._resolver(host), timeout=_RESOLVE_TIMEOUT_SECONDS)
+            )
+        except Exception:  # noqa: BLE001 - resolution is best effort; the transport reports failures
+            answers = ()
+        self._resolve_cache[host] = (now + _RESOLVE_TTL_SECONDS, answers)
+        return answers
 
     def _classify(self, resp: httpx.Response) -> None:
         status = resp.status_code
