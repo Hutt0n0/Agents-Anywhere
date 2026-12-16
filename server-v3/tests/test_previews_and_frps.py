@@ -359,3 +359,45 @@ async def test_gateway_check_caches_active_preview_and_invalidates_immediately(
     finally:
         repo.get_preview_by_subdomain = orig_get_by_sub
         repo.get_user_by_id = orig_get_user
+
+
+# ---------------------------------------------------------------------------
+# Post-auth redirect targets must stay on the preview origin (negative cases).
+# ---------------------------------------------------------------------------
+
+
+def test_preview_next_path_keeps_legitimate_paths() -> None:
+    from aa_control.services.preview_service import safe_preview_next_path
+
+    assert safe_preview_next_path("/dashboard") == "/dashboard"
+    assert safe_preview_next_path("/app/settings") == "/app/settings"
+    assert safe_preview_next_path("/app?tab=files") == "/app?tab=files"
+    assert safe_preview_next_path("/") == "/"
+
+
+def test_preview_next_path_refuses_every_known_origin_escape() -> None:
+    from aa_control.services.preview_service import safe_preview_next_path
+
+    hostile = [
+        # Prefix checks let these through; the URL parser is what makes them safe.
+        "/\t/evil.example",
+        "/\n/evil.example",
+        "/\r/evil.example",
+        "/\\evil.example",
+        "//evil.example",
+        "//evil.example/phish",
+        "/..//evil.example",
+        "/./../evil.example",
+        # Absolute and scheme-bearing targets.
+        "https://evil.example/",
+        "http://evil.example/",
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        # Not paths at all.
+        "",
+        "evil.example",
+        "\\\\evil.example",
+        "\x00/evil.example",
+    ]
+    for candidate in hostile:
+        assert safe_preview_next_path(candidate) == "/", candidate

@@ -5,7 +5,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urljoin, urlsplit
 
 from loguru import logger
 
@@ -53,6 +53,40 @@ from aa_control.infra.redis_store import PreviewAuthCodeRecord, RedisControlStor
 
 _GATEWAY_CACHE_TTL_SECONDS = 5.0
 _GATEWAY_CACHE_MAX_ENTRIES = 2048
+
+# A fixed synthetic origin: `next_path` only ever has to survive URL resolution, and pinning the base
+# keeps the check independent of the deployment's real preview domain.
+_NEXT_PATH_BASE = "https://preview.invalid"
+
+
+def safe_preview_next_path(candidate: str) -> str:
+    """Reduce a client-supplied post-auth redirect target to a same-origin path.
+
+    Prefix checks ("starts with / but not //") are not enough: browsers drop TAB/LF/CR while parsing
+    and treat a backslash like a slash, so `"/\\t/evil.example"` resolves to the protocol-relative
+    `//evil.example` and leaves the origin. Resolve with the URL parser first and keep the result only
+    when it stays on the synthetic origin, which is the same rule the web client applies.
+    """
+    if not candidate or not candidate.startswith("/"):
+        return "/"
+    if candidate.startswith("//") or "\\" in candidate:
+        return "/"
+    if any(control in candidate for control in ("\t", "\n", "\r", "\x00")):
+        return "/"
+    # Dot segments are how a same-looking path normalises into a protocol-relative one; no legitimate
+    # post-login target needs them, so refuse rather than trying to reason about the normal form.
+    if any(segment in (".", "..") for segment in candidate.split("?")[0].split("/")):
+        return "/"
+    try:
+        resolved = urlsplit(urljoin(_NEXT_PATH_BASE, candidate))
+    except ValueError:
+        return "/"
+    if resolved.scheme != "https" or resolved.netloc != "preview.invalid":
+        return "/"
+    path = resolved.path or "/"
+    if not path.startswith("/") or path.startswith("//"):
+        return "/"
+    return f"{path}?{resolved.query}" if resolved.query else path
 
 
 class PreviewService:
@@ -332,7 +366,7 @@ class PreviewService:
         next_path: str = "/",
     ) -> PreviewAuthCodeResponse:
         row = await self._require_accessible_active_preview(user_id=user_id, preview_id=preview_id)
-        safe_next = next_path if next_path.startswith("/") and not next_path.startswith("//") else "/"
+        safe_next = safe_preview_next_path(next_path)
         code = generate_opaque_token("aaprc_", 24)
         ttl = self._settings.previews.auth_code_ttl_seconds
         await self._redis.create_preview_auth_code(

@@ -499,13 +499,17 @@ class TokensAnywhereConfig:
                 "when a Tokens Anywhere site is configured"
             )
         if cleaned_client and not cleaned_url:
-            # Half a configuration is a mistake, not a valid disabled state: leaving `client_id` set
-            # while `enabled` is false made clients that only inspect `client_id` believe managed keys
-            # were available.
-            raise ValueError(
-                "Tokens Anywhere client_id was set without a site; also set AA_CONTROL_TOKENS_URL "
-                "(or the site list), or clear AA_CONTROL_TOKENS_CLIENT_ID"
+            # Half a configuration, not a valid disabled state: a client_id with no site made clients
+            # that only inspect `client_id` believe managed keys were available. Clear it so the
+            # capability reads as plainly disabled — but do not refuse to start: the shipped template
+            # carried a default client_id, so raising here turned a harmless leftover into a crash
+            # loop for every fresh deployment.
+            logging.getLogger(__name__).warning(
+                "AA_CONTROL_TOKENS_CLIENT_ID is set (%r) without AA_CONTROL_TOKENS_URL; ignoring the "
+                "client id and keeping managed keys disabled. Set AA_CONTROL_TOKENS_URL to enable it.",
+                cleaned_client,
             )
+            cleaned_client = ""
         object.__setattr__(self, "client_id", cleaned_client)
         if self.refresh_interval_seconds < 60:
             raise ValueError("Tokens Anywhere refresh_interval_seconds must be >= 60")

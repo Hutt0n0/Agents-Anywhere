@@ -160,6 +160,13 @@ for key in keys:
         sys.exit(f"内部错误: 没有为 {key} 生成值")
     values[key] = value
 
+# Docker Compose 会对 .env 里的 $ 做变量插值，所以字面量 $ 必须写成 $$。
+# 只有 MESHCALL_ROUTER_AUTH 的 pbkdf2 摘要含 $；不转义的话 salt 与 key 会被
+# 当成变量名展开成空串，router 收到 `pbkdf2-sha256$600000$$` 就报
+# "unsupported password hash" 并重启循环。
+def escape_for_env(value: str) -> str:
+    return value.replace("$", "$$")
+
 with open(template_path, "r", encoding="utf-8") as handle:
     lines = handle.read().splitlines()
 
@@ -168,7 +175,7 @@ rendered = []
 for line in lines:
     key = line.split("=", 1)[0] if "=" in line and not line.lstrip().startswith("#") else None
     if key in values:
-        rendered.append(f"{key}={values[key]}")
+        rendered.append(f"{key}={escape_for_env(values[key])}")
         seen.add(key)
     else:
         rendered.append(line)
@@ -179,7 +186,7 @@ if missing:
     rendered.append("")
     rendered.append("# 由 gen-secrets.sh 追加")
     for key in missing:
-        rendered.append(f"{key}={values[key]}")
+        rendered.append(f"{key}={escape_for_env(values[key])}")
 
 text = "\n".join(rendered).rstrip("\n") + "\n"
 # .env 里有数据库与签名密钥：只给当前用户读写。

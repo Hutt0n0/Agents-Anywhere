@@ -125,3 +125,31 @@ async def test_http_client_never_dials_out_when_unconfigured() -> None:
             await client.close()
 
     assert seen == []
+
+
+def test_a_leftover_client_id_without_a_site_stays_disabled_instead_of_blocking_boot() -> None:
+    """The shipped template used to carry a default client id; that must not crash startup.
+
+    A half-configured deployment is a mistake, but refusing to start turned a harmless leftover into
+    a crash loop for everyone who copied `.env.example` — the control plane never came up at all.
+    Clear the client id so clients cannot mistake the capability for enabled, and keep serving.
+    """
+    tokens = TokensAnywhereConfig(base_url="", client_id="aa-web")
+
+    assert tokens.enabled is False
+    assert tokens.client_id == ""
+    assert tokens.base_url == ""
+
+
+def test_a_client_id_alone_is_reported_as_disabled_through_the_assistant_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End to end through the env parser: capability off, no client id echoed back to clients."""
+    monkeypatch.setenv("AA_CONTROL_TOKENS_CLIENT_ID", "aa-web")
+    monkeypatch.delenv("AA_CONTROL_TOKENS_URL", raising=False)
+    monkeypatch.delenv("AA_CONTROL_TOKENS_URLS", raising=False)
+
+    tokens = _parse_assistant_env().tokens
+
+    assert tokens.enabled is False
+    assert tokens.client_id == ""

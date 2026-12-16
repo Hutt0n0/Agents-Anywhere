@@ -67,6 +67,8 @@ x-control-env: &control-env
   # used to leave the "first registered user becomes admin" window open.
   AA_CONTROL_SETUP_TOKEN: ${AA_CONTROL_SETUP_TOKEN:?set AA_CONTROL_SETUP_TOKEN in .env (used to create the first admin)}
   AA_CONTROL_REGISTRATION_OPEN: ${AA_CONTROL_REGISTRATION_OPEN:-false}
+  # Single-owner default: device sharing is off unless explicitly enabled.
+  AA_CONTROL_DEVICE_SHARING_ENABLED: ${AA_CONTROL_DEVICE_SHARING_ENABLED:-false}
   AA_CONTROL_PUBLIC_ORIGIN: https://${AA_DOMAIN}/api/control
   AA_CONTROL_WEB_ORIGIN: https://${AA_DOMAIN}
   AA_CONTROL_CORS_ORIGINS: https://${AA_DOMAIN}
