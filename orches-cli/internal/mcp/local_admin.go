@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -148,20 +149,7 @@ func (c *LocalAdminHTTP) call(ctx context.Context, method string, payload any, o
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var errBody struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-			Error   any    `json:"error"`
-		}
-		_ = json.Unmarshal(raw, &errBody)
-		msg := strings.TrimSpace(errBody.Message)
-		if msg == "" {
-			msg = strings.TrimSpace(string(raw))
-		}
-		if len(msg) > 200 {
-			msg = msg[:200]
-		}
-		return fmt.Errorf("LocalAdmin/%s failed (HTTP %d): %s", method, resp.StatusCode, msg)
+		return localAdminError(method, resp.StatusCode, raw)
 	}
 	if out != nil && len(raw) > 0 {
 		if err := json.Unmarshal(raw, out); err != nil {
@@ -205,9 +193,129 @@ func (c *LocalAdminHTTP) LoginStart(ctx context.Context, serverURL string, acces
 	}
 	var out LocalAdminLoginStart
 	if err := c.call(ctx, "login_start", args, &out); err != nil {
+		if serverURLRequired(err) {
+			return nil, &ClientError{
+				Code:     "server_url_required",
+				Message:  "No server is configured for sign-in: no Connector profile and no built-in default server.",
+				ExitCode: ExitUsage,
+				Hint:     "Pass an explicit server URL: 'orches login --server https://<your-domain>', or configure the server in the Connector first.",
+			}
+		}
 		return nil, err
 	}
 	return &out, nil
+}
+
+// serverURLRequired reports whether a LocalAdmin/login_start failure is the
+// Connector telling us that no server URL is configured. There is deliberately
+// no baked-in official server, so the CLI must point the user at --server.
+func serverURLRequired(err error) bool {
+	if err == nil {
+		return false
+	}
+	var clientErr *ClientError
+	if errors.As(err, &clientErr) && clientErr.Code == "server_url_required" {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "server_url_required") || strings.Contains(msg, "server_url is required")
+}
+
+// localAdminError turns a non-2xx LocalAdmin response into a readable ClientError.
+//
+// The RPC layer answers with an AAP envelope,
+// `{"error":{"code":"...","message":"...","details":{"reason":"..."}}}`, so reading a top-level
+// `message` yielded nothing and the CLI printed the raw (and truncated) JSON body instead. Parse
+// the envelope and map the well-known reasons to a stable exit code plus a `Next:` hint, the same
+// way the Node CLI classifies the equivalent failures.
+func localAdminError(method string, status int, raw []byte) error {
+	var envelope struct {
+		Error struct {
+			Code    string         `json:"code"`
+			Message string         `json:"message"`
+			Details map[string]any `json:"details"`
+		} `json:"error"`
+		// Some endpoints answer with a flat shape; keep supporting it.
+		Code    string `json:"code"`
+		Message string `json:"message"`
+	}
+	_ = json.Unmarshal(raw, &envelope)
+
+	code := strings.TrimSpace(envelope.Error.Code)
+	if code == "" {
+		code = strings.TrimSpace(envelope.Code)
+	}
+	message := strings.TrimSpace(envelope.Error.Message)
+	if message == "" {
+		message = strings.TrimSpace(envelope.Message)
+	}
+	reason := ""
+	if v, ok := envelope.Error.Details["reason"].(string); ok {
+		reason = strings.TrimSpace(v)
+	}
+
+	switch {
+	case reason == "server_url_required" || strings.Contains(strings.ToLower(message), "server url required"):
+		return &ClientError{
+			Code:     "server_url_required",
+			Message:  "No server is configured for sign-in.",
+			ExitCode: ExitUsage,
+			Hint:     "Pass an explicit server URL: 'orches login --server https://<your-domain>'.",
+		}
+	case reason == "invalid_server_url":
+		return &ClientError{
+			Code:     "invalid_server_url",
+			Message:  "That server address is not a valid http(s) URL.",
+			ExitCode: ExitUsage,
+			Hint:     "Check --server, for example '--server https://agents.example.com'.",
+		}
+	case reason == "server_unreachable" || code == "unavailable":
+		return &ClientError{
+			Code:     "server_unreachable",
+			Message:  "Could not reach the server.",
+			ExitCode: ExitError,
+			Hint:     "Check the --server address, that the host is running, and your network or proxy settings.",
+		}
+	case status == 401 || status == 403 || strings.HasPrefix(code, "auth"):
+		return &ClientError{
+			Code:     codeOrDefault(code, "unauthorized"),
+			Message:  messageOrDefault(message, "The server rejected this request."),
+			ExitCode: ExitAuth,
+			Hint:     "Run 'orches login' again, or check your access level.",
+		}
+	case code == "invalid_argument":
+		return &ClientError{
+			Code:     reasonOrElse(reason, "invalid_argument"),
+			Message:  messageOrDefault(message, fmt.Sprintf("LocalAdmin/%s rejected the request.", method)),
+			ExitCode: ExitUsage,
+		}
+	}
+	return &ClientError{
+		Code:     codeOrDefault(code, "error"),
+		Message:  messageOrDefault(message, fmt.Sprintf("LocalAdmin/%s failed (HTTP %d).", method, status)),
+		ExitCode: ExitError,
+	}
+}
+
+func codeOrDefault(code, fallback string) string {
+	if code == "" {
+		return fallback
+	}
+	return code
+}
+
+func messageOrDefault(message, fallback string) string {
+	if message == "" {
+		return fallback
+	}
+	return message
+}
+
+func reasonOrElse(reason, fallback string) string {
+	if reason == "" {
+		return fallback
+	}
+	return reason
 }
 
 func (c *LocalAdminHTTP) LoginPoll(ctx context.Context) (*LocalAdminLoginPoll, error) {

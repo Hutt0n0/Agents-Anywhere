@@ -17,7 +17,7 @@ import { promisify } from "node:util";
 
 import { EXIT_ALREADY_RUNNING, EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
 import {
-  ensureSecureDirSync,
+  ensureDataDirSync,
   setSecureFileModeSync,
   writeAtomicFileSync,
 } from "../common/paths.js";
@@ -354,7 +354,7 @@ export class ConnectorLock {
   }
 
   static async acquire(options: AcquireLockOptions): Promise<ConnectorLock> {
-    ensureSecureDirSync(options.dataDir);
+    ensureDataDirSync(options.dataDir);
     const lPath = lockFilePath(options.dataDir);
     const myNonce = randomBytes(16).toString("hex");
     const startupGraceMs = options.startupGraceMs ?? DEFAULT_STARTUP_GRACE_MS;

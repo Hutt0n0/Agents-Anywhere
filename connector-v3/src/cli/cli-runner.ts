@@ -28,7 +28,8 @@ import {
   EXIT_OK,
   EXIT_USAGE,
 } from "../common/caller.js";
-import { normalizeCliServerUrl, resolveDataDir } from "../common/paths.js";
+import { assertSafeDataDirSync, normalizeCliServerUrl, resolveDataDir } from "../common/paths.js";
+import { isLoopbackHost } from "../common/egress.js";
 import type { DeviceMode } from "../contracts/timeline-types.js";
 import { CloudHttpError } from "../host/cloud-client.js";
 import {
@@ -185,6 +186,7 @@ const BOOLEAN_FLAGS = new Set([
   "clear-command",
   "clear-args",
   "clear-provider",
+  "allow-lan",
 ]);
 
 const SHORT_FLAGS: Record<string, { name: string; takesValue: boolean }> = {
@@ -347,7 +349,7 @@ function usageText(): string {
     "  -h, --help              Show this help",
     "",
     "Commands:",
-    "  serve [--rpc] [--shutdown-on-stdin-close] [--replace] [--host H] [--port P] [--mcp-port P]",
+    "  serve [--rpc] [--shutdown-on-stdin-close] [--replace] [--host H (loopback only)] [--allow-lan] [--port P] [--mcp-port P]",
     "  stop [--reason R] [--wait-ms N]",
     "  status [--watch]",
     "  login [start|poll|status] [--server URL] [--access-level device|full] [--wait] [--no-browser]",
@@ -759,6 +761,22 @@ async function runServe(
   const shutdownOnStdinClose = parsed.booleans.has("shutdown-on-stdin-close");
   const replace = parsed.booleans.has("replace");
   const hostOpt = lastVal(parsed, "host");
+  const allowLan = parsed.booleans.has("allow-lan");
+  // The local Router mints tokens for every business service, so binding it past loopback publishes the device to
+  // the network. Non-loopback hosts need the explicit `--allow-lan` acknowledgment, never an accident.
+  if (hostOpt !== undefined && !isLoopbackHost(hostOpt) && !allowLan) {
+    const message = `Refusing --host ${hostOpt}: it is not a loopback address. Use 127.0.0.1 or ::1, or add --allow-lan to expose this device's services on the network.`;
+    const { exitCode, error } = formatErrorObject(new CliUsageError(message));
+    if (isRpc) io.stderr.write(`${JSON.stringify({ ok: false, error })}\n`);
+    else if (isJson) io.stdout.write(`${JSON.stringify({ ok: false, error })}\n`);
+    else io.stderr.write(`Error: ${message}\n`);
+    return exitCode;
+  }
+  if (hostOpt !== undefined && !isLoopbackHost(hostOpt) && allowLan) {
+    io.stderr.write(
+      `\u26a0\uFE0F  Exposing the local Connector Router on ${hostOpt} (non-loopback): anyone who can reach that port may control this device.\n`,
+    );
+  }
   const portRaw = lastVal(parsed, "port");
   const portOpt = portRaw !== undefined ? parsePositiveInt(portRaw, "--port", 0, 65535) : undefined;
   const mcpPortRaw = lastVal(parsed, "mcp-port");
@@ -790,6 +808,7 @@ async function runServe(
     dataDir,
     mode: isRpc ? "rpc" : "cli",
     ...(hostOpt !== undefined ? { host: hostOpt } : {}),
+    ...(allowLan ? { allowLan: true } : {}),
     ...(portOpt !== undefined ? { port: portOpt } : {}),
     ...(mcpPortOpt !== undefined ? { mcpPort: mcpPortOpt } : {}),
     ...(serverOpt !== undefined ? { defaultServerUrl: normalizeCliServerUrl(serverOpt) } : {}),
@@ -819,7 +838,10 @@ async function runServe(
   try {
     const ready = await host.start();
     if (isRpc || isJson) {
-      io.stdout.write(`${JSON.stringify(ready)}\n`);
+      // `admin_token` stays out of the ready line: it lands in the parent process's pipes/logs (often 0644), while
+      // the one legitimate consumer (Desktop) reads it from the 0600 `local-admin.json` next to the lock file.
+      const { admin_token: _adminToken, ...readyForStdout } = ready;
+      io.stdout.write(`${JSON.stringify(readyForStdout)}\n`);
     } else {
       io.stdout.write(
         `aa-connector v${ready.connector_version} ready at ${ready.router_url} (data_dir=${ready.data_dir})\n`,
@@ -936,6 +958,18 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
   }
 
   const dataDir = resolveDataDir(lastVal(parsed, "data-dir"), env);
+  // Reject home / root / /tmp / /var … before anything is written: the Connector keeps credentials and the device
+  // private key here, and it used to `chmod 0700` whatever directory it was pointed at.
+  try {
+    assertSafeDataDirSync(dataDir);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    const { exitCode, error } = formatErrorObject(new CliUsageError(message));
+    if (isRpc) stderr.write(`${JSON.stringify({ ok: false, error })}\n`);
+    else if (isJson) stdout.write(`${JSON.stringify({ ok: false, error })}\n`);
+    else stderr.write(`Error: ${message}\n`);
+    return exitCode;
+  }
   const [command, ...rest] = parsed.positionals;
 
   if (command === "serve") {
@@ -1035,18 +1069,50 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
           throw new CliUsageError(`Unknown login subcommand: ${sub} (expected start|poll|status)`);
         }
         const rawServer = lastVal(parsed, "server");
-        const serverUrl = rawServer !== undefined ? normalizeCliServerUrl(rawServer) : undefined;
+        // `AA_SERVER_URL` is the documented fallback for the first sign-in. The Connector process
+        // reads it when somebody drives the live path, but a Running Connector was started with its
+        // own environment — the CLI's value never reached it, so the hint promised something the
+        // command could not deliver. Forward it explicitly instead of relying on the daemon's env.
+        const envServer = process.env.AA_SERVER_URL?.trim();
+        if (rawServer !== undefined && !normalizeCliServerUrl(rawServer)) {
+          // The user did pass `--server`, so "required" would be misleading: say the value is bad.
+          throw new CliUsageError(
+            `Invalid --server value: ${JSON.stringify(rawServer)}. Pass an absolute http(s) URL or a bare host name.`,
+          );
+        }
+        // An unparsable AA_SERVER_URL is treated as "not provided" so the CLI falls back to the
+        // actionable usage error instead of sending an empty address to the Connector.
+        const serverUrl =
+          rawServer !== undefined
+            ? normalizeCliServerUrl(rawServer)
+            : envServer
+              ? normalizeCliServerUrl(envServer) || undefined
+              : undefined;
         const accessRaw = lastVal(parsed, "access-level");
         const accessLevel = accessRaw !== undefined ? parseAccessLevel(accessRaw) : undefined;
         const shouldWait = parsed.booleans.has("wait") || (sub === undefined && !nonInteractive);
         const noBrowser = parsed.booleans.has("no-browser") || nonInteractive;
 
-        const started = live
-          ? await live.localAdmin.login_start(serverUrl, accessLevel)
-          : await offlineLoginStart(offlineCtx, {
-              ...(serverUrl !== undefined ? { serverUrl } : {}),
-              ...(accessLevel !== undefined ? { accessLevel } : {}),
-            });
+        // No cloud server is baked in, so a fresh machine has nothing to sign in to.
+        // Surface that as a usage error with an actionable hint instead of a generic
+        // failure (a stored profile or AA_SERVER_URL still satisfies this).
+        let started;
+        try {
+          started = live
+            ? await live.localAdmin.login_start(serverUrl, accessLevel)
+            : await offlineLoginStart(offlineCtx, {
+                ...(serverUrl !== undefined ? { serverUrl } : {}),
+                ...(accessLevel !== undefined ? { accessLevel } : {}),
+              });
+        } catch (err) {
+          const details = (err as { details?: { reason?: string } } | null)?.details;
+          if (details?.reason === "server_url_required") {
+            throw new CliUsageError(
+              "Server URL required. Pass --server <url> (or export AA_SERVER_URL in this shell) the first time you sign in on this machine.",
+            );
+          }
+          throw err;
+        }
 
         if (!shouldWait) {
           emitResult(started);
@@ -1279,6 +1345,12 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
             ? await live.localAdmin.rotate_local_mcp_token()
             : await live.localAdmin.get_local_mcp();
           emitResult(cfg);
+          if (!isJson) {
+            // The config payload itself is contract-fixed, so the rotation policy is surfaced as a CLI hint.
+            stderr.write(
+              "Local MCP token rotates automatically every 90 days; run 'aa-connector mcp config --rotate' to rotate it now.\n",
+            );
+          }
           return EXIT_OK;
         }
         if (arg === "local" || arg === "cloud") {
@@ -1424,6 +1496,13 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
       }
 
       case "pair": {
+        // Validate the command line before touching the daemon: `--yes` (automation) skips prompts, never the code
+        // comparison, so a code is mandatory for `approve` no matter what.
+        if (rest[0] === "approve" && !(lastVal(parsed, "code") ?? "").trim()) {
+          throw new CliUsageError(
+            "pair approve requires --code <XXXX-XXXX>: compare the code shown on this device with the one on the device asking to pair. Run 'aa-connector pair' for the interactive wizard.",
+          );
+        }
         if (!live) throw new CliNotRunningError(dataDir, "pair");
         const liveConn = live;
         const style = cliAnsi(isTTY, env);
@@ -1519,13 +1598,9 @@ export async function runCli(argv: readonly string[], rawIo: CliIo = {}): Promis
         }
 
         if (sub === "approve") {
-          const targetId = await resolvePairingIdArg(live, rest[1], ["awaiting_approval"], "approve");
           const sasCode = lastVal(parsed, "code")?.trim();
-          if (!sasCode && !parsed.booleans.has("yes")) {
-            throw new CliUsageError(
-              "pair approve requires --code <XXXX-XXXX> to verify the SAS code (or run 'aa-connector pair' interactively; pass --yes to skip code check in automation)",
-            );
-          }
+          if (!sasCode) throw new CliUsageError("pair approve requires --code <XXXX-XXXX>");
+          const targetId = await resolvePairingIdArg(live, rest[1], ["awaiting_approval"], "approve");
           const res = await live.localAdmin.resolve_pairing(targetId, "approve", sasCode);
           if (isJson) {
             emitResult(res);

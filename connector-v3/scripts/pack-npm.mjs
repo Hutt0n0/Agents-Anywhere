@@ -36,6 +36,11 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONNECTOR_ROOT = path.resolve(HERE, "..");
 const REPO_ROOT = path.resolve(CONNECTOR_ROOT, "..");
 const NPM_PACKAGE_NAME = "@agents-anywhere/connector";
+// Deployment-owned package metadata. Empty by default so a self-hosted publish
+// never advertises an upstream homepage/repository; set these when packaging.
+const NPM_PACKAGE_HOMEPAGE = (process.env.AA_NPM_PACKAGE_HOMEPAGE ?? "").trim();
+const NPM_PACKAGE_REPOSITORY_URL = (process.env.AA_NPM_PACKAGE_REPOSITORY_URL ?? "").trim();
+const NPM_PACKAGE_ISSUES_URL = (process.env.AA_NPM_PACKAGE_ISSUES_URL ?? "").trim();
 
 function parseArgs(argv) {
   let outDir = path.join(CONNECTOR_ROOT, "dist-npm");
@@ -123,7 +128,7 @@ npm install -g ${NPM_PACKAGE_NAME}
 ### Connect this machine as a remote device (\`aa-connector\`)
 
 \`\`\`bash
-# Sign in (defaults to https://v3.agents-anywhere.com; pass --server for self-hosted)
+# Sign in (no cloud is baked in: pass --server, or set AA_SERVER_URL)
 aa-connector login
 
 # Start Connector daemon and bring device online
@@ -278,13 +283,17 @@ runOrchesCli(process.argv.slice(2), {
     description:
       "Agents Anywhere v3 Connector (aa-connector) and Orches orchestration CLI (orches)",
     license: "Apache-2.0",
-    homepage: "https://agents-anywhere.com",
-    repository: {
-      type: "git",
-      url: "git+https://github.com/anywhere-labs/Agents-Anywhere.git",
-      directory: "connector-v3",
-    },
-    bugs: "https://github.com/anywhere-labs/Agents-Anywhere/issues",
+    ...(NPM_PACKAGE_HOMEPAGE ? { homepage: NPM_PACKAGE_HOMEPAGE } : {}),
+    ...(NPM_PACKAGE_REPOSITORY_URL
+      ? {
+          repository: {
+            type: "git",
+            url: NPM_PACKAGE_REPOSITORY_URL,
+            directory: "connector-v3",
+          },
+        }
+      : {}),
+    ...(NPM_PACKAGE_ISSUES_URL ? { bugs: NPM_PACKAGE_ISSUES_URL } : {}),
     keywords: [
       "agents-anywhere",
       "orches",

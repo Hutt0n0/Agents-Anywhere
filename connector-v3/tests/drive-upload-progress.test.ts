@@ -11,6 +11,10 @@ import { pushDriveFile, type PushDriveFileProgress } from "../src/runtime/device
 import { DeviceService } from "../src/services/device-service.js";
 import { StateDb } from "../src/storage/state-db.js";
 
+// Drive transfers here talk to a loopback test server. The egress guard blocks private destinations by default, so
+// this file opts the loopback host back in explicitly (the product allows operators the same escape hatch).
+process.env.AA_EGRESS_ALLOW_HOSTS = "127.0.0.1,localhost,::1";
+
 test("pushDriveFile reports only consumed bytes once per second and flushes the last chunk", async (t) => {
   t.mock.timers.enable({ apis: ["Date", "setInterval"] });
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "aa-v3-drive-progress-"));

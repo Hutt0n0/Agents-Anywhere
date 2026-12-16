@@ -18,7 +18,7 @@ import { resolveWindowsSpawnCommand } from "@anywhere-labs/aap/adapters";
 
 import type { AgentConfigRecord, AgyAppDataDir, CustomAgentRecord } from "../../storage/state-db.js";
 import type { CacheDb } from "../../storage/cache-db.js";
-import { inheritedEnv } from "../../common/child-env.js";
+import { findDangerousChildEnvKeys, inheritedEnv } from "../../common/child-env.js";
 import { findExecutable, findExecutableAsync, type AsyncDirEntriesCache } from "../../common/executable.js";
 import { DEFAULT_PROXY_CONFIG, type ProxyConfig } from "../../common/network-proxy.js";
 import { resolveScratchDir } from "../../common/paths.js";
@@ -153,7 +153,9 @@ export const AGENT_CATALOG: readonly CatalogAgent[] = [
   {
     id: "dsh",
     name: "DeepSeek Harness",
-    website: "https://github.com/anywhere-labs/dsh-agent-bridge",
+    // No upstream docs URL is shipped: the bridge is prepared locally by the connector,
+    // and a self-hosted deployment must not point users at an upstream project page.
+    website: "",
     protocol: "aap",
     programs: ["dsh-agent-bridge"],
     folders: ["~/.agents-anywhere/dsh-agent-bridge/bin"],
@@ -835,6 +837,18 @@ export function resolveAgentLaunchSpec(options: ResolveAgentLaunchOptions): Agen
   const { agentId, config } = options;
   const catalogAgent = findCatalogAgent(options.catalog, agentId);
   const custom = catalogAgent ? null : options.custom;
+
+  // Rows written before `aa.v3.Agents` rejected dangerous overrides (or hand-edited `state.db`) must not be able to
+  // inject `LD_PRELOAD` / `NODE_OPTIONS` into the launch either: refuse to build a spec for them.
+  for (const [label, candidate] of [
+    ["custom agent env", options.custom?.env],
+    ["agent env", options.config?.env],
+  ] as const) {
+    const dangerous = findDangerousChildEnvKeys(candidate);
+    if (dangerous.length > 0) {
+      return { ok: false, error: `${label} contains disallowed variables: ${dangerous.join(", ")}` };
+    }
+  }
 
   let name: string;
   let protocol: AgentProtocol;

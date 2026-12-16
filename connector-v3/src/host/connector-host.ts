@@ -152,6 +152,8 @@ export interface ConnectorHostOptions {
   mode?: LockHostMode;
   connectorVersion?: string;
   host?: string;
+  /** Allow `host` to be a non-loopback address (CLI `--allow-lan`); off by default. */
+  allowLan?: boolean;
   port?: number;
   /** Preferred loopback port for the local Streamable HTTP MCP server (`0` = ephemeral). */
   mcpPort?: number;
@@ -419,6 +421,16 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
     this.#logStore.log(level, "connector", message, fields);
   }
 
+  /**
+   * Credential-store degradation warnings (see `storage/secret-store.ts`). `StateDb` is constructed before the
+   * log store exists, so the callback has to tolerate that and fall back to stderr.
+   */
+  #warnSecrets(message: string): void {
+    const logStore = this.#logStore as LogStore | undefined;
+    if (logStore) logStore.log("warn", "secrets", message);
+    else process.stderr.write(`[secrets] ${message}\n`);
+  }
+
   // ── serialization of state-changing operations ─────────────────────────────────────────────────────────────────
 
   #exclusive<T>(fn: () => Promise<T>): Promise<T> {
@@ -453,7 +465,11 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
           checkNotStopped();
         }
 
-        this.#stateDb = new StateDb(this.dataDir);
+        // Profile secrets (device secret, E2E key, OAuth tokens) are kept in the OS credential store and this
+        // database only records a reference; see `storage/secret-store.ts` for the platform and degradation rules.
+        this.#stateDb = new StateDb(this.dataDir, {
+          onWarn: (message) => this.#warnSecrets(message),
+        });
         const savedPending = this.#stateDb.getKv<PersistedPendingLogin>(PENDING_LOGIN_KV_KEY);
         if (savedPending && typeof savedPending.expiresAtMs === "number" && Number.isFinite(savedPending.expiresAtMs)) {
           if (savedPending.expiresAtMs > Date.now()) {
@@ -544,6 +560,7 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         this.#router = new LocalRouterHost({
           dataDir: this.dataDir,
           ...(this.options.host ? { host: this.options.host } : {}),
+          ...(this.options.allowLan !== undefined ? { allowLan: this.options.allowLan } : {}),
           ...(this.options.port !== undefined ? { port: this.options.port } : {}),
           ...(this.options.routerBinaryPath ? { binaryPath: this.options.routerBinaryPath } : {}),
           httpCorsOrigins: this.options.httpCorsOrigins ?? ["app://aa"],
@@ -1560,7 +1577,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
       e2ePrivateKey: keys.privateKey,
       allowMcp: initialAllow,
       allowLocalMcp: initialAllow,
-      allowCloudMcp: initialAllow,
+      // Cloud MCP lets the control plane execute commands on this device, so a freshly enrolled device starts
+      // with it OFF; the user turns it on explicitly (`set_mcp_policy` / `aa-connector mcp cloud on`).
+      allowCloudMcp: false,
       deviceName,
     });
     this.#stateDb.clearPendingCloudAppearanceSync();
@@ -1820,7 +1839,9 @@ export class ConnectorHost implements LocalAdminController, DeviceAdminControlle
         mode,
         allowMcp: nextAllow,
         allowLocalMcp: nextAllow,
-        allowCloudMcp: nextAllow,
+        // A mode switch restores loopback Local MCP, but never grants Cloud MCP on its own: that stays a
+        // separate, explicit opt-in from the local user (and encrypted mode forbids it entirely).
+        allowCloudMcp: false,
       });
       if (mode === "normal") {
         this.#stateDb.updateSettings({ allowLocalMcp: true, allowMcp: true });

@@ -259,6 +259,14 @@ func newMockMcpEnv(t *testing.T) *mockMcpEnv {
 				"user_id":      "u1",
 				"access_level": "full",
 			})
+		case "/v1/call/aa.v3.LocalAdmin/login_start":
+			// Mirrors connector-v3 when neither a profile nor a default server is configured.
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":    "invalid_argument",
+				"message": "server_url is required (no active profile or default server configured)",
+				"details": map[string]any{"reason": "server_url_required"},
+			})
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -454,5 +462,22 @@ func TestExecExitCodeTimeoutAndSkillInstall(t *testing.T) {
 	code, out, _ = env.run("skill", "status", "--json")
 	if code != 0 || !strings.Contains(out, `"up_to_date":true`) {
 		t.Fatalf("skill status failed: code=%d out=%q", code, out)
+	}
+}
+
+func TestLoginWithoutServerPointsAtExplicitConfig(t *testing.T) {
+	env := newMockMcpEnv(t)
+
+	// No --server and no Connector profile: the CLI must explain how to configure
+	// one instead of silently talking to a baked-in official server.
+	code, _, stderr := env.run("login")
+	if code != mcp.ExitUsage {
+		t.Fatalf("expected exit %d for missing server, got %d (stderr=%q)", mcp.ExitUsage, code, stderr)
+	}
+	if !strings.Contains(stderr, "--server") {
+		t.Fatalf("expected stderr to suggest --server, got %q", stderr)
+	}
+	if !strings.Contains(stderr, "Connector") {
+		t.Fatalf("expected stderr to mention configuring the Connector, got %q", stderr)
 	}
 }

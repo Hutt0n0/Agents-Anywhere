@@ -58,7 +58,8 @@ export type OrchesResolvedMode = "cloud" | "local" | "direct";
 const CACHE_MIN_VALIDITY_MS = 60_000;
 const ACCESS_TOKEN_MIN_VALIDITY_SECONDS = 60;
 const DEFAULT_HTTP_TIMEOUT_MS = 95_000;
-const ORCHES_OAUTH_REDIRECT_URI = "https://agents-anywhere.local/orches-cli";
+// Opaque, never-resolved redirect URI for dynamic client registration (RFC 2606 `.invalid`).
+const ORCHES_OAUTH_REDIRECT_URI = "https://aa.invalid/orches-cli";
 
 export class OrchesClientError extends Error {
   readonly code: string;

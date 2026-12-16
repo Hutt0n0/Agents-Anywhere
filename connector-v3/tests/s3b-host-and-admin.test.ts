@@ -278,7 +278,16 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const approved = await la<{ status: string; auth: { logged_in: boolean } | null }>("login_poll");
   assert.equal(approved.status, "approved");
   assert.equal(approved.auth?.logged_in, true);
-  let status = await la<{ logged_in: boolean; online: boolean; needs_enrollment_choice: boolean; mode: string | null; allow_mcp: boolean; device_id: string | null }>("status");
+  let status = await la<{
+    logged_in: boolean;
+    online: boolean;
+    needs_enrollment_choice: boolean;
+    mode: string | null;
+    allow_mcp: boolean;
+    allow_local_mcp: boolean;
+    allow_cloud_mcp: boolean;
+    device_id: string | null;
+  }>("status");
   assert.equal(status.logged_in, true);
   assert.equal(status.online, false);
   assert.equal(status.needs_enrollment_choice, true);
@@ -403,7 +412,8 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const mine = pairings.pairings.find((p) => p.pairing_id === pairingId);
   assert.equal(mine?.status, "awaiting_approval");
   assert.match(mine?.sas_code ?? "", /^[0-9A-Z]{4}-[0-9A-Z]{4}$/);
-  await la("resolve_pairing", { pairing_id: pairingId, decision: "approve" });
+  assert.ok(mine?.sas_code);
+  await la("resolve_pairing", { pairing_id: pairingId, decision: "approve", sas_code: mine.sas_code });
   const clients = await la<{ clients: Array<{ client_pub_key: string; client_label: string }> }>("list_clients");
   assert.deepEqual(clients.clients.map((c) => c.client_pub_key), [clientKeys.publicKey]);
 
@@ -462,11 +472,14 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   const afterRevoke = await la<{ clients: unknown[] }>("list_clients");
   assert.equal(afterRevoke.clients.length, 0);
 
-  // 8. Mode switch to normal (plain tunnels accepted), MCP defaults to true and remains toggleable.
+  // 8. Mode switch to normal (plain tunnels accepted): Local MCP comes back on, Cloud MCP stays OFF until the user
+  // explicitly enables it (the control plane must not be able to run commands on a device nobody opted in for).
   await la("switch_mode", { mode: "normal" });
   status = await la("status");
   assert.equal(status.mode, "normal");
-  assert.equal(status.allow_mcp, true, "switching encrypted -> normal defaults allow_mcp to true");
+  assert.equal(status.allow_mcp, true, "switching encrypted -> normal defaults local allow_mcp to true");
+  assert.equal(status.allow_local_mcp, true);
+  assert.equal(status.allow_cloud_mcp, false, "switching to normal must not grant Cloud MCP");
   assert.equal(status.online, true);
   assert.ok(requests.some((r) => r.method === "PATCH" && r.body?.mode_hint === "normal"));
   const plain = await control.tunnels.open({ instance: deviceId, scopes: ["aa.v3.Device"], principal: "web-user" });
@@ -478,7 +491,21 @@ test("ConnectorHost login → explicit enrollment → remote encrypted E2E (SAS 
   assert.equal(plainInfo.mode, "normal");
   assert.equal(plainInfo.allow_mcp, true);
   assert.equal(plainInfo.allow_local_mcp, true);
-  assert.equal(plainInfo.allow_cloud_mcp, true);
+  assert.equal(plainInfo.allow_cloud_mcp, false);
+
+  // Cloud MCP is denied until it is explicitly switched on.
+  await assert.rejects(
+    () =>
+      control.unary("aa.v3.Device", "info", {}, { instance: deviceId, metadata: { "aa-caller": "mcp" } }),
+    (err: unknown) => err instanceof PermissionDeniedError && err.reason === "mcp_disabled",
+  );
+  const cloudEnabled = await la<{
+    allow_mcp: boolean;
+    allow_local_mcp: boolean;
+    allow_cloud_mcp: boolean;
+  }>("set_mcp_policy", { allow_cloud_mcp: true });
+  assert.equal(cloudEnabled.allow_cloud_mcp, true);
+  assert.equal(cloudEnabled.allow_mcp, true);
 
   // Independent split policy in normal mode: Local OFF + Cloud ON keeps RemoteMesh Cloud MCP allowed while shutting down loopback HTTP.
   const localOffCloudOn = await la<{

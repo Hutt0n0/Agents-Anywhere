@@ -20,6 +20,8 @@ export * from "./services/terminals-service.js";
 export * from "./storage/cache-db.js";
 export * from "./storage/lock.js";
 export * from "./storage/log-store.js";
+export * from "./storage/profile-secrets.js";
+export * from "./storage/secret-store.js";
 export * from "./storage/state-db.js";
 export * from "./host/cloud-client.js";
 export * from "./host/local-router-host.js";

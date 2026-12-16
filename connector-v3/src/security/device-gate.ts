@@ -1,4 +1,9 @@
+import { realpathSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
 import {
+  MeshCallError,
   PermissionDeniedError,
   UnauthenticatedError,
   type E2EPeer,
@@ -10,6 +15,7 @@ import {
 import {
   CLIENT_PLATFORM_METADATA_KEY,
   CLIENT_USER_NAME_METADATA_KEY,
+  collaboratorDisabledError,
   collaboratorForbiddenError,
   mcpForbiddenError,
   parseClientAuthorPlatform,
@@ -24,10 +30,29 @@ import {
   AAP_MESHCALL_AGENTS_SERVICE,
   AAP_MESHCALL_SESSIONS_SERVICE,
 } from "../contracts/timeline-types.js";
+import { resolveUserPath } from "../runtime/device/device-ops.js";
 import type { ProfileRecord, StateDb } from "../storage/state-db.js";
 
 export const LOCAL_ADMIN_SERVICE = "aa.v3.LocalAdmin";
 export const DEVICE_ADMIN_SERVICE = "aa.v3.DeviceAdmin";
+
+/**
+ * Opt-in escape hatch for the collaborator capability this Connector refuses by default.
+ *
+ * Product decision (single-user deployments): the device is managed only by its owner, so a collaborator identity is
+ * refused for every service/method. Set this to `1` / `true` / `yes` only when the collaborator feature is turned
+ * back on for the whole product; the Connector then falls back to the (still restricted) ACL in
+ * {@link COLLABORATOR_ALLOWED_METHODS} + {@link COLLABORATOR_LOCAL_DENY_METHODS} and the project-root path guard.
+ */
+export const ALLOW_COLLABORATORS_ENV = "AA_CONNECTOR_ALLOW_COLLABORATORS";
+
+/** Reads {@link ALLOW_COLLABORATORS_ENV}; anything other than an explicit truthy value means "refuse collaborators". */
+export function resolveAllowCollaboratorsFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const raw = env[ALLOW_COLLABORATORS_ENV]?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
 
 export const BUSINESS_SERVICES: ReadonlySet<string> = new Set([
   AAP_MESHCALL_AGENTS_SERVICE,
@@ -89,6 +114,15 @@ export const CONTROL_PLANE_SUMMARY_METHODS: ReadonlyMap<string, ReadonlySet<stri
  * Exact collaborator method-level allowlist enforced by Connector `DeviceGate` in BOTH `normal`
  * and `encrypted` modes (mirrors `server-v3` `COLLABORATOR_TUNNEL_SERVICE_METHODS` 1:1).
  * `aa.v3.Logs` is intentionally omitted (owner-only).
+ *
+ * This table is the shared SSOT mirror (`contracts/aa-v3/collaborator-acl.json`); the device-level tightening that a
+ * shared conversation must not hand over the whole machine lives in {@link COLLABORATOR_LOCAL_DENY_METHODS} and
+ * {@link collaboratorPathDenialReason}, so the mirror stays 1:1 while the Connector refuses more than the minimum.
+ *
+ * IMPORTANT: as of the single-user product decision the whole collaborator capability is OFF by default (see
+ * {@link ALLOW_COLLABORATORS_ENV} and {@link DeviceGate.createRemoteInterceptor}), so this table is currently
+ * unreachable in production. It is kept — together with the 1:1 contract mirror and its tests — so the restricted
+ * capability can be restored by flipping the switch instead of re-deriving the ACL.
  */
 export const COLLABORATOR_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   [
@@ -157,10 +191,185 @@ export const COLLABORATOR_ALLOWED_METHODS: ReadonlyMap<string, ReadonlySet<strin
   ["aa.v3.Previews", new Set(["list", "list_ports", "open", "update", "close", "watch"])],
 ]);
 
+/**
+ * Methods the shared ACL still permits but a Connector refuses on its own device, because they reach past the shared
+ * conversation into the machine:
+ * - `aa.v3.Terminals/*` — a collaborator would get an interactive shell as the owner's user;
+ * - `aa.v3.Device/fs_write`, `save_attachment`, `push_drive_file` — write/upload into the owner's filesystem and
+ *   drive;
+ * - `aa.v3.Device/fetch_drive_file` — caller-supplied download (also an SSRF surface, see `common/egress.ts`);
+ * - `aa.v3.Device/ensure_project`, `update_project` — could mint a project root at `~/.ssh` and legalise reads of it.
+ *
+ * `server-v3` and `contracts/aa-v3/collaborator-acl.json` should shrink to match (tracked separately); this local
+ * layer is what protects devices that run an older Server.
+ */
+export const COLLABORATOR_LOCAL_DENY_METHODS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["aa.v3.Terminals", new Set(["*"])],
+  [
+    "aa.v3.Device",
+    new Set([
+      "fs_write",
+      "save_attachment",
+      "fetch_drive_file",
+      "push_drive_file",
+      "ensure_project",
+      "update_project",
+    ]),
+  ],
+]);
+
 export function isCollaboratorMethodAllowed(serviceName: string, methodName: string): boolean {
   const allowed = COLLABORATOR_ALLOWED_METHODS.get(serviceName);
   if (!allowed) return false;
-  return allowed.has("*") || allowed.has(methodName);
+  if (!allowed.has("*") && !allowed.has(methodName)) return false;
+  const denied = COLLABORATOR_LOCAL_DENY_METHODS.get(serviceName);
+  if (denied && (denied.has("*") || denied.has(methodName))) return false;
+  return true;
+}
+
+/**
+ * Collaborator read methods whose first argument is a filesystem path. The path must resolve inside one of the
+ * device's project roots (see {@link collaboratorPathDenialReason}), which keeps a shared conversation from turning
+ * into a home-directory browser.
+ */
+export const COLLABORATOR_PATH_ARGUMENTS: ReadonlyMap<string, ReadonlyMap<string, readonly string[]>> = new Map([
+  [
+    "aa.v3.Device",
+    new Map<string, readonly string[]>([
+      ["fs_list", ["dir_path"]],
+      ["fs_search", ["cwd"]],
+      ["fs_stat", ["file_path"]],
+      ["fs_read", ["file_path"]],
+      ["git_status", ["cwd"]],
+      ["git_diff", ["cwd"]],
+    ]),
+  ],
+]);
+
+/** Directories a collaborator may never read, even when a project root somehow contains them. */
+function collaboratorSensitiveRoots(): string[] {
+  const home = os.homedir();
+  return [
+    path.join(home, ".ssh"),
+    path.join(home, ".aws"),
+    path.join(home, ".azure"),
+    path.join(home, ".config"),
+    path.join(home, ".gnupg"),
+    path.join(home, ".kube"),
+    path.join(home, ".docker"),
+    path.join(home, ".password-store"),
+    path.join(home, ".local", "share", "keyrings"),
+    path.join(home, ".mozilla"),
+    path.join(home, ".netrc"),
+    path.join(home, ".git-credentials"),
+    path.join(home, "Library", "Keychains"),
+    path.join(home, "Library", "Safari"),
+    path.join(home, "Library", "Cookies"),
+    path.join(home, "Library", "Application Support", "Google", "Chrome"),
+    path.join(home, "Library", "Application Support", "Firefox"),
+    path.join(home, "Library", "Application Support", "Microsoft Edge"),
+  ];
+}
+
+/**
+ * System directories that hold credentials, user accounts or machine-wide configuration. Deliberately NOT a blanket
+ * `/var`: a collaborator is allowed to read a project that happens to live under `$TMPDIR` (`/var/folders/...` on
+ * macOS, `/tmp` on Linux), and the project-root containment check already refuses everything else.
+ */
+const ABSOLUTE_SENSITIVE_ROOTS = [
+  "/etc",
+  "/private/etc",
+  "/var/db",
+  "/private/var/db",
+  "/var/root",
+  "/private/var/root",
+  "/usr",
+  "/bin",
+  "/sbin",
+  "/System",
+  "/Library",
+];
+
+function canonicalizeForGuard(target: string): string {
+  const resolved = path.resolve(target);
+  let existing = resolved;
+  const tail: string[] = [];
+  // Resolve symlinks on the deepest existing ancestor so a symlink inside a project cannot escape it.
+  for (;;) {
+    try {
+      const real = realpathSync(existing);
+      return tail.length === 0 ? real : path.join(real, ...tail.reverse());
+    } catch {
+      const parent = path.dirname(existing);
+      if (parent === existing) return resolved;
+      tail.push(path.basename(existing));
+      existing = parent;
+    }
+  }
+}
+
+function isPathInside(root: string, target: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+export type CollaboratorPathDenial =
+  | "no_project_context"
+  | "outside_project"
+  | "sensitive_path"
+  | "path_required";
+
+/**
+ * Returns why a collaborator may not read `rawPath`, or `null` when the path is inside one of `projectRoots`.
+ * `projectRoots` empty means the device has no project context at all — a shared conversation must not fall back to
+ * browsing the whole disk.
+ */
+export function collaboratorPathDenialReason(
+  rawPath: unknown,
+  projectRoots: readonly string[],
+  extraSensitiveRoots: readonly string[] = [],
+): CollaboratorPathDenial | null {
+  if (typeof rawPath !== "string" || rawPath.trim() === "") return "path_required";
+  let resolved: string;
+  try {
+    resolved = resolveUserPath(rawPath);
+  } catch {
+    return "path_required";
+  }
+  if (resolved.includes("\0")) return "path_required";
+  const target = canonicalizeForGuard(resolved);
+
+  const sensitive = [
+    ...collaboratorSensitiveRoots().map((p) => canonicalizeForGuard(p)),
+    ...ABSOLUTE_SENSITIVE_ROOTS.map((p) => canonicalizeForGuard(p)),
+    // The Connector's own data directory (state.db with device keys, tokens, local-admin.json, logs) is never a
+    // place a shared conversation may read, wherever the operator put it.
+    ...extraSensitiveRoots.map((p) => canonicalizeForGuard(p)),
+  ];
+  for (const root of sensitive) {
+    if (isPathInside(root, target)) return "sensitive_path";
+  }
+
+  if (projectRoots.length === 0) return "no_project_context";
+  for (const root of projectRoots) {
+    if (isPathInside(canonicalizeForGuard(root), target)) return null;
+  }
+  return "outside_project";
+}
+
+function collaboratorPathForbiddenError(
+  serviceName: string,
+  methodName: string,
+  denial: CollaboratorPathDenial,
+): MeshCallError {
+  return new MeshCallError(
+    "permission_denied",
+    `Collaborator access does not permit reading that path with ${serviceName}/${methodName}`,
+    {
+      retryable: false,
+      details: { reason: "collaborator_path_forbidden", service: serviceName, method: methodName, detail: denial },
+    },
+  );
 }
 
 const NOISE_IK_PROTOCOL = "Noise_IK_25519_AESGCM_SHA256";
@@ -182,6 +391,12 @@ export interface DeviceGateOptions {
   isLocalAdmin?: (ctx: RpcContext) => boolean;
   /** Optional callback invoked on `revokeClient` (e.g. best-effort control-plane tunnel cleanup). */
   onRevokePeer?: (event: RevokedPeerEvent) => void | Promise<void>;
+  /**
+   * Whether a `collaborator` identity may use this device at all. Defaults to `false` (and to
+   * {@link resolveAllowCollaboratorsFromEnv} when `AA_CONNECTOR_ALLOW_COLLABORATORS` is set), which is the
+   * single-user product policy: the owner's device is never operated by somebody else.
+   */
+  allowCollaborators?: boolean;
 }
 
 function peerScopeKey(profileId: string, clientPubKey: string): string {
@@ -242,12 +457,17 @@ function isLocalAdminPrincipal(principal: string | null): boolean {
  *       gates MCP calls (including files, Drive push, one-shot shell, and non-stream terminal ops) on
  *       `binding.allowMcp === true`; permits control-plane read-only summary methods
  *       (`aap.v1.Sessions/get_sessions`, `aap.v1.Agents/get_agents`, `aa.v3.Device/info`, `aa.v3.Device/list_projects`).
+ *   - Collaborators (`role === "collaborator"`, from a share tunnel principal and/or a locally paired
+ *     `role = 'collaborator'` key) are refused for EVERY service/method in both modes, before any per-service
+ *     decision — see {@link ALLOW_COLLABORATORS_ENV}. The collaborator ACL below is kept but unreachable unless an
+ *     operator explicitly opts back in.
  */
 export class DeviceGate {
   private readonly stateDb: StateDb;
   private readonly getActiveProfileIdFn: () => string | null;
   private readonly isLocalAdminFn?: (ctx: RpcContext) => boolean;
   private readonly onRevokePeerFn?: (event: RevokedPeerEvent) => void | Promise<void>;
+  private readonly allowCollaborators: boolean;
 
   private readonly callers = new WeakMap<RpcContext, CallerIdentity>();
   private readonly peerControllers = new Map<string, AbortController>();
@@ -263,6 +483,8 @@ export class DeviceGate {
       options.getActiveProfileId ?? (() => this.stateDb.getActiveProfileId());
     this.isLocalAdminFn = options.isLocalAdmin;
     this.onRevokePeerFn = options.onRevokePeer;
+    this.allowCollaborators =
+      options.allowCollaborators ?? resolveAllowCollaboratorsFromEnv();
   }
 
   private getActiveProfile(): ProfileRecord | null {
@@ -298,6 +520,8 @@ export class DeviceGate {
    * MeshCall `authorizeE2EPeer` hook for `RemoteMesh`.
    * Strictly rejects `Noise_IKpsk2` (any `peer.pairingId`) and `Noise_NK` (`peerKey === null`).
    * Only allows paired `Noise_IK` peers currently present in the active profile's `paired_clients`.
+   * Also refuses keys paired as `role = 'collaborator'` while collaborator access is disabled (the default), so a
+   * leftover share pairing cannot even establish an E2E session — not just have its calls rejected.
    */
   authorizeE2EPeer(peer: E2EPeer): boolean {
     if (peer.pairingId !== null && peer.pairingId !== undefined && peer.pairingId !== "") {
@@ -320,6 +544,9 @@ export class DeviceGate {
 
     const paired = this.stateDb.getPairedClient(profile.profileId, peer.peerKey);
     if (!paired) {
+      return false;
+    }
+    if (paired.role === "collaborator" && !this.allowCollaborators) {
       return false;
     }
 
@@ -688,11 +915,21 @@ export class DeviceGate {
 
   /** Server interceptor for `RemoteMesh`. */
   createRemoteInterceptor(): ServerInterceptor {
-    return async (ctx: RpcContext, _request: unknown, next: ServerCallNext): Promise<unknown> => {
+    return async (ctx: RpcContext, request: unknown, next: ServerCallNext): Promise<unknown> => {
       const caller = this.resolveCaller("remote", ctx);
       this.callers.set(ctx, caller);
 
       return runWithCaller(caller, async () => {
+        // Single-user product decision: this device is managed only by its owner, so a collaborator identity is
+        // refused here — once, before any per-service/per-method decision (and in BOTH `normal` and `encrypted`
+        // mode) — instead of in each service handler. Denying at the entrance keeps the guarantee complete when new
+        // services/methods are added, and it also covers the case where a compromised control plane or a stale
+        // `share:` row in the local DB still presents a collaborator. The collaborator ACL tables and the
+        // project-root path guard stay in place for the explicit opt-in path (`AA_CONNECTOR_ALLOW_COLLABORATORS`).
+        if (caller.role === "collaborator" && !this.allowCollaborators) {
+          throw collaboratorDisabledError(ctx.service, ctx.method);
+        }
+
         if (ctx.service === LOCAL_ADMIN_SERVICE) {
           throw new PermissionDeniedError("aa.v3.LocalAdmin is only available on LocalMesh", {
             retryable: false,
@@ -761,6 +998,9 @@ export class DeviceGate {
           ) {
             throw collaboratorForbiddenError(ctx.service, ctx.method);
           }
+          if (paired.role === "collaborator" || caller.role === "collaborator") {
+            this.enforceCollaboratorPath(ctx, request);
+          }
 
           return this.runWithPeerRevocation(profile.profileId, peerKey, ctx.tunnel.id, next);
         }
@@ -772,6 +1012,9 @@ export class DeviceGate {
               !isCollaboratorMethodAllowed(ctx.service, ctx.method)
             ) {
               throw collaboratorForbiddenError(ctx.service, ctx.method);
+            }
+            if (caller.role === "collaborator") {
+              this.enforceCollaboratorPath(ctx, request);
             }
             return this.runWithTunnelAbort(ctx.tunnel.id, next);
           }
@@ -816,6 +1059,29 @@ export class DeviceGate {
         });
       });
     };
+  }
+
+  /**
+   * Applies the collaborator filesystem restriction: reads must stay inside a project root on this device, and the
+   * well-known credential / browser-profile directories are never readable even from inside one.
+   */
+  private enforceCollaboratorPath(ctx: RpcContext, request: unknown): void {
+    const args = COLLABORATOR_PATH_ARGUMENTS.get(ctx.service)?.get(ctx.method);
+    if (!args || args.length === 0) return;
+    const record = request !== null && typeof request === "object" ? (request as Record<string, unknown>) : {};
+    const projectRoots = this.stateDb
+      .listProjects({ includeArchived: true })
+      .map((project) => project.cwd);
+    // `state.db` lives in the Connector data directory; reading anything from there would expose device keys.
+    const dataDirRoots = [path.dirname(this.stateDb.dbPath)];
+    for (const argName of args) {
+      const value = record[argName];
+      if (value === undefined || value === null) continue;
+      const denial = collaboratorPathDenialReason(value, projectRoots, dataDirRoots);
+      if (denial !== null) {
+        throw collaboratorPathForbiddenError(ctx.service, ctx.method, denial);
+      }
+    }
   }
 
   private async runWithPeerRevocation(

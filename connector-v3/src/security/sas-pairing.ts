@@ -876,27 +876,33 @@ export class SasPairingManager {
         );
       }
 
-      if (input.expectedSasCode !== undefined) {
-        let normalizedExpected: string;
-        try {
-          normalizedExpected = normalizeSasCode(input.expectedSasCode);
-        } catch (err) {
-          throw new InvalidArgumentError(
-            err instanceof Error ? err.message : "Invalid expectedSasCode",
-            { details: { field: "expectedSasCode", reason: "invalid_sas_code" } },
-          );
-        }
-        const normalizedActual = normalizeSasCode(record.sasCode);
-        if (
-          !timingSafeEqual(
-            Buffer.from(normalizedExpected, "ascii"),
-            Buffer.from(normalizedActual, "ascii"),
-          )
-        ) {
-          throw new InvalidArgumentError("Provided SAS code does not match pairing", {
-            details: { field: "expectedSasCode", reason: "sas_code_mismatch" },
-          });
-        }
+      // Approving IS the human check of the 8-character code, so a code is mandatory: `--yes` (or any
+      // other automation switch) may skip the prompt, but never the comparison itself.
+      if (input.expectedSasCode === undefined) {
+        throw new InvalidArgumentError(
+          "Approving a pairing requires the SAS code displayed on the other device",
+          { details: { field: "expectedSasCode", reason: "sas_code_required" } },
+        );
+      }
+      let normalizedExpected: string;
+      try {
+        normalizedExpected = normalizeSasCode(input.expectedSasCode);
+      } catch (err) {
+        throw new InvalidArgumentError(
+          err instanceof Error ? err.message : "Invalid expectedSasCode",
+          { details: { field: "expectedSasCode", reason: "invalid_sas_code" } },
+        );
+      }
+      const normalizedActual = normalizeSasCode(record.sasCode);
+      if (
+        !timingSafeEqual(
+          Buffer.from(normalizedExpected, "ascii"),
+          Buffer.from(normalizedActual, "ascii"),
+        )
+      ) {
+        throw new InvalidArgumentError("Provided SAS code does not match pairing", {
+          details: { field: "expectedSasCode", reason: "sas_code_mismatch" },
+        });
       }
 
       this.clearTimer(record);

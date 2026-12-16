@@ -518,13 +518,35 @@ test("Single-writer offline vs runtime-only commands and offline->online pending
   assert.equal(polled.json.data?.auth?.logged_in, true);
   assert.equal(polled.json.data?.auth?.needs_enrollment_choice, true);
 
-  const onlineRes = await execCliJson<{ online: boolean; mode: string; allow_mcp: boolean; device_id: string }>(
+  const onlineRes = await execCliJson<{
+    online: boolean;
+    mode: string;
+    allow_mcp: boolean;
+    allow_local_mcp: boolean;
+    allow_cloud_mcp: boolean;
+    device_id: string;
+  }>(
     ["--data-dir", dataDir, "online", "--mode", "normal"],
   );
   assert.equal(onlineRes.code, EXIT_OK);
   assert.equal(onlineRes.json.data?.online, true);
   assert.equal(onlineRes.json.data?.mode, "normal");
-  assert.equal(onlineRes.json.data?.allow_mcp, true, "enrolling in normal mode enables MCP by default");
+  assert.equal(onlineRes.json.data?.allow_mcp, true, "enrolling in normal mode enables loopback Local MCP by default");
+  assert.equal(onlineRes.json.data?.allow_local_mcp, true);
+  // P0: Cloud MCP lets the control plane run commands on this device, so a fresh normal-mode enrollment must NOT
+  // grant it — the user has to turn it on explicitly.
+  assert.equal(onlineRes.json.data?.allow_cloud_mcp, false, "fresh normal-mode enrollment must leave Cloud MCP off");
+
+  const cloudOnAfterEnroll = await execCliJson<{ allow_cloud_mcp: boolean; allow_local_mcp: boolean }>(
+    ["--data-dir", dataDir, "mcp", "cloud", "on"],
+  );
+  assert.equal(cloudOnAfterEnroll.code, EXIT_OK);
+  assert.equal(cloudOnAfterEnroll.json.data?.allow_cloud_mcp, true, "explicit opt-in enables Cloud MCP");
+  assert.equal(cloudOnAfterEnroll.json.data?.allow_local_mcp, true);
+  const cloudOffAgain = await execCliJson<{ allow_cloud_mcp: boolean }>(
+    ["--data-dir", dataDir, "mcp", "cloud", "off"],
+  );
+  assert.equal(cloudOffAgain.json.data?.allow_cloud_mcp, false);
 
   const mcpOff = await execCliJson<{ allow_mcp: boolean }>(["--data-dir", dataDir, "mcp", "off"]);
   assert.equal(mcpOff.code, EXIT_OK);
@@ -573,7 +595,8 @@ test("Single-writer offline vs runtime-only commands and offline->online pending
   assert.equal(mcpEncOff.json.data?.allow_local_mcp, false);
   assert.equal(mcpEncOff.json.data?.allow_cloud_mcp, false);
 
-  // Switching encrypted -> normal defaults allow_mcp to true; local & cloud toggle independently; idempotent normal preserves explicit off.
+  // Switching encrypted -> normal restores local allow_mcp but leaves Cloud MCP off (explicit opt-in);
+  // local & cloud then toggle independently, and idempotent normal preserves an explicit off.
   const modeBackNormal = await execCliJson<{ mode: string; allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }>(
     ["--data-dir", dataDir, "mode", "normal"],
     { fetchImpl },
@@ -582,7 +605,14 @@ test("Single-writer offline vs runtime-only commands and offline->online pending
   assert.equal(modeBackNormal.json.data?.mode, "normal");
   assert.equal(modeBackNormal.json.data?.allow_mcp, true);
   assert.equal(modeBackNormal.json.data?.allow_local_mcp, true);
-  assert.equal(modeBackNormal.json.data?.allow_cloud_mcp, true);
+  assert.equal(modeBackNormal.json.data?.allow_cloud_mcp, false, "mode switch must not enable Cloud MCP");
+
+  const cloudOn = await execCliJson<{ allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }>(
+    ["--data-dir", dataDir, "mcp", "cloud", "on"],
+    { fetchImpl },
+  );
+  assert.equal(cloudOn.code, EXIT_OK);
+  assert.equal(cloudOn.json.data?.allow_cloud_mcp, true);
 
   const cloudOff = await execCliJson<{ allow_mcp: boolean; allow_local_mcp: boolean; allow_cloud_mcp: boolean }>(
     ["--data-dir", dataDir, "mcp", "cloud", "off"],

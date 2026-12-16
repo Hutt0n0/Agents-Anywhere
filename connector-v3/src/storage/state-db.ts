@@ -5,7 +5,7 @@ import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import { midpoint } from "../common/fractional-index.js";
 import { DEFAULT_PROXY_CONFIG, normalizeProxyConfig, type ProxyConfig } from "../common/network-proxy.js";
 import {
-  ensureSecureDirSync,
+  ensureDataDirSync,
   normalizeProjectCwd,
   setSecureFileModeSync,
 } from "../common/paths.js";
@@ -17,12 +17,30 @@ import type {
   SortMode,
   WorkbenchSessionMeta,
 } from "../contracts/timeline-types.js";
+import {
+  buildProfileSecretRef,
+  parseProfileSecretRefs,
+  profileRowHasPlaintextSecrets,
+  profileSecretPrefix,
+  PROFILE_SECRET_FIELDS,
+  stringifyProfileSecretRefs,
+  stripProfileAuthSecrets,
+  stripProfileBindingSecrets,
+  type ProfileSecretField,
+  type ProfileSecretRefs,
+} from "./profile-secrets.js";
+import { defaultSecretStoreInstance, type SecretStore } from "./secret-store.js";
 
 installSqliteWarningFilter();
 
 const STATE_SCHEMA_VERSION = 1;
 const WINDOWS_PROJECT_PATHS_MIGRATION = "migration:windows_project_paths";
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:(?:[\\/]|$)/;
+
+/** Log/`onWarn` identifier for a profile: prefix only, so warnings never carry a whole identifier. */
+function shortProfileId(profileId: string): string {
+  return profileId.length <= 8 ? profileId : `${profileId.slice(0, 8)}…`;
+}
 
 const FORBIDDEN_SIDECAR_KEYS = new Set([
   "text",
@@ -58,6 +76,11 @@ export interface PendingCloudAppearanceSync {
 }
 
 const PENDING_CLOUD_APPEARANCE_SYNC_KV_KEY = "pending_cloud_appearance_sync";
+
+const LOCAL_MCP_TOKEN_KV_KEY = "local_mcp_token";
+const LOCAL_MCP_TOKEN_ISSUED_AT_KV_KEY = "local_mcp_token_issued_at";
+/** Loopback MCP tokens are bearer credentials for the device's own tools, so they age out after 90 days. */
+export const LOCAL_MCP_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 const DEVICE_COLOR_RE = /^[a-z0-9_-]{1,32}$/;
 
@@ -245,14 +268,32 @@ function assertNoForbiddenSidecarKeys(obj: Record<string, unknown>, pathPrefix =
   }
 }
 
+export interface StateDbOptions {
+  /**
+   * Where device secrets, E2E private keys, and OAuth tokens live. Defaults to the process-wide platform store
+   * from `secret-store.ts`, which degrades to the legacy plaintext layout when no OS credential store is usable.
+   */
+  secretStore?: SecretStore;
+  /** Receives one-line credential-store warnings. Defaults to stderr. */
+  onWarn?: (message: string) => void;
+}
+
 export class StateDb {
   readonly dbPath: string;
+  /** Credential store backing `deviceSecret`, `e2ePrivateKey`, and OAuth tokens for every profile. */
+  readonly secretStore: SecretStore;
   private readonly db: DatabaseSync;
+  private readonly onWarn: (message: string) => void;
+  private readonly secretPrefix: string;
+  private readonly warnedSecretRefs = new Set<string>();
   private closed = false;
 
-  constructor(dataDir: string) {
-    ensureSecureDirSync(dataDir);
+  constructor(dataDir: string, options: StateDbOptions = {}) {
+    ensureDataDirSync(dataDir);
     this.dbPath = path.join(dataDir, "state.db");
+    this.onWarn = options.onWarn ?? ((message: string) => process.stderr.write(`[secrets] ${message}\n`));
+    this.secretStore = options.secretStore ?? defaultSecretStoreInstance({ warn: this.onWarn });
+    this.secretPrefix = profileSecretPrefix(dataDir);
     this.db = new DatabaseSync(this.dbPath);
     setSecureFileModeSync(this.dbPath, 0o600);
     this.db.exec(`
@@ -447,6 +488,11 @@ export class StateDb {
     if (!pairedCols.some((c) => String(c.name) === "user_display_name")) {
       this.db.exec("ALTER TABLE paired_clients ADD COLUMN user_display_name TEXT;");
     }
+    const profileCols = this.db.prepare("PRAGMA table_info(profiles)").all() as SqlRow[];
+    if (!profileCols.some((c) => String(c.name) === "secret_refs_json")) {
+      // M19: profile secrets live in the OS credential store; this column only holds their references.
+      this.db.exec("ALTER TABLE profiles ADD COLUMN secret_refs_json TEXT;");
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS dismissed_sessions (
         id TEXT PRIMARY KEY,
@@ -624,12 +670,16 @@ export class StateDb {
   /**
    * Effective Cloud (`/mcp`) policy. Always `false` when offline/unbound or in `encrypted` mode
    * (zero-trust invariant: encrypted devices never accept Cloud MCP calls).
+   *
+   * Cloud MCP is the one capability the control plane itself can drive, so it is opt-in: a binding that never
+   * recorded a decision (older state, or a device enrolled before the flag existed) reads as `false`. It must not
+   * fall back to `allowMcp`, which is the legacy *local* (loopback) preference and used to default to `true`.
    */
   getEffectiveAllowCloudMcp(binding?: ProfileBindingData | null): boolean {
     if (!binding || binding.mode === "encrypted") {
       return false;
     }
-    return typeof binding.allowCloudMcp === "boolean" ? binding.allowCloudMcp : binding.allowMcp;
+    return binding.allowCloudMcp === true;
   }
 
   /**
@@ -640,18 +690,33 @@ export class StateDb {
     return this.getEffectiveAllowLocalMcp(binding) || this.getEffectiveAllowCloudMcp(binding);
   }
 
-  getOrCreateLocalMcpToken(): string {
-    const existing = this.getKv<string>("local_mcp_token");
+  getOrCreateLocalMcpToken(nowMs: number = Date.now()): string {
+    const existing = this.getKv<string>(LOCAL_MCP_TOKEN_KV_KEY);
     if (typeof existing === "string" && existing.startsWith("aamcp_local_") && existing.length >= 24) {
-      return existing;
+      const issuedAt = this.getKv<number>(LOCAL_MCP_TOKEN_ISSUED_AT_KV_KEY);
+      if (typeof issuedAt !== "number" || !Number.isFinite(issuedAt)) {
+        // Token predates the rotation clock: start the clock now rather than logging everyone out on upgrade.
+        this.setKv(LOCAL_MCP_TOKEN_ISSUED_AT_KV_KEY, nowMs);
+        return existing;
+      }
+      if (nowMs - issuedAt < LOCAL_MCP_TOKEN_TTL_MS) return existing;
     }
-    return this.rotateLocalMcpToken();
+    return this.rotateLocalMcpToken(nowMs);
   }
 
-  rotateLocalMcpToken(): string {
+  /** Rotates the loopback MCP token and restarts its 90-day lifetime. */
+  rotateLocalMcpToken(nowMs: number = Date.now()): string {
     const token = `aamcp_local_${randomBytes(32).toString("base64url")}`;
-    this.setKv("local_mcp_token", token);
+    this.setKv(LOCAL_MCP_TOKEN_KV_KEY, token);
+    this.setKv(LOCAL_MCP_TOKEN_ISSUED_AT_KV_KEY, nowMs);
     return token;
+  }
+
+  /** When the current loopback MCP token stops being accepted (`null` when none was ever issued). */
+  getLocalMcpTokenExpiresAtMs(): number | null {
+    const issuedAt = this.getKv<number>(LOCAL_MCP_TOKEN_ISSUED_AT_KV_KEY);
+    if (typeof issuedAt !== "number" || !Number.isFinite(issuedAt)) return null;
+    return issuedAt + LOCAL_MCP_TOKEN_TTL_MS;
   }
 
   getPendingCloudAppearanceSync(): PendingCloudAppearanceSync {
@@ -1617,16 +1682,205 @@ export class StateDb {
   // --- Profiles & paired clients ---
 
   private mapProfile(row: SqlRow): ProfileRecord {
+    const hydrated = this.hydrateProfileSecrets(row);
     return {
       profileId: String(row.profile_id),
       serverUrl: String(row.server_url),
       userId: String(row.user_id),
-      auth: parseNullableJson<ProfileAuthData>(row.auth_json),
-      binding: parseNullableJson<ProfileBindingData>(row.binding_json),
+      auth: hydrated.auth,
+      binding: hydrated.binding,
       pendingLogin: parseNullableJson<PendingLoginData>(row.pending_login_json),
       createdAt: String(row.created_at),
       updatedAt: String(row.updated_at),
     };
+  }
+
+  private getRawProfileRow(profileId: string): SqlRow | null {
+    const row = this.db.prepare("SELECT * FROM profiles WHERE profile_id = ?").get(profileId) as
+      | SqlRow
+      | undefined;
+    return row ?? null;
+  }
+
+  /**
+   * Resolves the secret fields of one `profiles` row, moving pre-M19 plaintext into the credential store on the
+   * first read.
+   *
+   * Every branch is deliberately conservative: a value is only dropped from the JSON column once the credential
+   * store has accepted *and* returned it, and a reference whose store entry disappeared falls back to whatever
+   * plaintext survived. Losing a refresh token or a device secret costs the user their login, which is worse than
+   * leaving a secret on disk for one more run.
+   */
+  private hydrateProfileSecrets(row: SqlRow): {
+    auth: ProfileAuthData | null;
+    binding: ProfileBindingData | null;
+  } {
+    const profileId = String(row.profile_id);
+    const refs = parseProfileSecretRefs(row.secret_refs_json);
+    const rawAuth = parseNullableJson<Record<string, unknown>>(row.auth_json);
+    const rawBinding = parseNullableJson<Record<string, unknown>>(row.binding_json);
+
+    const resolve = (field: ProfileSecretField, inline: unknown): string | undefined => {
+      const plaintext = typeof inline === "string" && inline.length > 0 ? inline : undefined;
+      const ref = refs[field];
+      if (ref) {
+        const stored = this.secretStore.getSync(ref);
+        if (stored !== null && stored.length > 0) {
+          return stored;
+        }
+        if (plaintext !== undefined) {
+          // Credential store lost the entry (keychain reset, item removed): keep the surviving plaintext and try
+          // to put it back rather than logging the device out.
+          this.writeSecret(field, profileId, refs, plaintext);
+          return plaintext;
+        }
+        this.warnSecretOnce(
+          `${field}:${ref}`,
+          `${field} for profile ${shortProfileId(profileId)} is missing from the OS credential store; treating it as absent (re-login or re-enroll may be required)`,
+        );
+        return undefined;
+      }
+      if (plaintext === undefined) return undefined;
+      // Pre-M19 row: transparently migrate on first read. A failed write silently keeps the plaintext.
+      this.writeSecret(field, profileId, refs, plaintext);
+      return plaintext;
+    };
+
+    let auth: ProfileAuthData | null = null;
+    if (rawAuth) {
+      const authCopy: Record<string, unknown> = { ...rawAuth };
+      const accessToken = resolve(PROFILE_SECRET_FIELDS.accessToken, rawAuth.accessToken);
+      authCopy.accessToken = accessToken ?? "";
+      // Resolve the refresh token when the column still carries one *or* when the store owns it: after migration
+      // the JSON column has no `refreshToken` key at all.
+      if (rawAuth.refreshToken !== undefined || refs[PROFILE_SECRET_FIELDS.refreshToken]) {
+        const refreshToken = resolve(PROFILE_SECRET_FIELDS.refreshToken, rawAuth.refreshToken);
+        if (refreshToken === undefined) delete authCopy.refreshToken;
+        else authCopy.refreshToken = refreshToken;
+      }
+      auth = authCopy as unknown as ProfileAuthData;
+    }
+
+    let binding: ProfileBindingData | null = null;
+    if (rawBinding) {
+      const bindingCopy: Record<string, unknown> = { ...rawBinding };
+      if (
+        (rawBinding.deviceSecret !== undefined && rawBinding.deviceSecret !== null) ||
+        refs[PROFILE_SECRET_FIELDS.deviceSecret]
+      ) {
+        const deviceSecret = resolve(PROFILE_SECRET_FIELDS.deviceSecret, rawBinding.deviceSecret);
+        if (deviceSecret === undefined) delete bindingCopy.deviceSecret;
+        else bindingCopy.deviceSecret = deviceSecret;
+      }
+      const e2ePrivateKey = resolve(PROFILE_SECRET_FIELDS.e2ePrivateKey, rawBinding.e2ePrivateKey);
+      bindingCopy.e2ePrivateKey = e2ePrivateKey ?? "";
+      binding = bindingCopy as unknown as ProfileBindingData;
+    }
+
+    this.persistHydratedProfileRow(row, auth, binding, refs);
+    return { auth, binding };
+  }
+
+  /**
+   * Writes back the stripped JSON + reference map when hydration changed anything (first read of a pre-M19 row,
+   * repair of a lost store entry, retired reference). Comparing serialized columns keeps this a no-op — no write,
+   * no `VACUUM` — for every later read.
+   */
+  private persistHydratedProfileRow(
+    row: SqlRow,
+    auth: ProfileAuthData | null,
+    binding: ProfileBindingData | null,
+    refs: ProfileSecretRefs,
+  ): void {
+    const authJson =
+      auth === null
+        ? (typeof row.auth_json === "string" ? row.auth_json : null)
+        : JSON.stringify(stripProfileAuthSecrets(auth as unknown as Record<string, unknown>, refs));
+    const bindingJson =
+      binding === null
+        ? (typeof row.binding_json === "string" ? row.binding_json : null)
+        : JSON.stringify(stripProfileBindingSecrets(binding as unknown as Record<string, unknown>, refs));
+    const refsJson = stringifyProfileSecretRefs(refs);
+    const previousAuthJson = typeof row.auth_json === "string" ? row.auth_json : null;
+    const previousBindingJson = typeof row.binding_json === "string" ? row.binding_json : null;
+    const previousRefsJson = typeof row.secret_refs_json === "string" ? row.secret_refs_json : null;
+    if (authJson === previousAuthJson && bindingJson === previousBindingJson && refsJson === previousRefsJson) {
+      return;
+    }
+    this.db
+      .prepare("UPDATE profiles SET auth_json = ?, binding_json = ?, secret_refs_json = ? WHERE profile_id = ?")
+      .run(authJson, bindingJson, refsJson, String(row.profile_id));
+    this.compactStateDbAfterSecretRemoval();
+  }
+
+  /**
+   * Stores one secret and records its reference. Returns `false` — leaving the caller's inline value in place —
+   * whenever the OS credential store is unavailable, refuses the write, or cannot read the value back.
+   */
+  private writeSecret(
+    field: ProfileSecretField,
+    profileId: string,
+    refs: ProfileSecretRefs,
+    value: string,
+  ): boolean {
+    if (value.length === 0) {
+      delete refs[field];
+      return false;
+    }
+    const store = this.secretStore;
+    if (!store.isAvailable()) {
+      // A stale reference must never shadow the inline value that is about to be written.
+      delete refs[field];
+      return false;
+    }
+    const existingRef = refs[field];
+    const ref = existingRef ?? buildProfileSecretRef(this.secretPrefix, profileId, field);
+    if (!existingRef || store.getSync(ref) !== value) {
+      if (!store.setVerifiedSync(ref, value)) {
+        delete refs[field];
+        return false;
+      }
+    }
+    refs[field] = ref;
+    return true;
+  }
+
+  /** Removes one secret from the store and forgets its reference. Best effort: never throws. */
+  private dropSecret(field: ProfileSecretField, refs: ProfileSecretRefs): void {
+    const ref = refs[field];
+    if (!ref) return;
+    this.secretStore.deleteSync(ref);
+    delete refs[field];
+  }
+
+  private warnSecretOnce(key: string, message: string): void {
+    if (this.warnedSecretRefs.has(key)) return;
+    this.warnedSecretRefs.add(key);
+    try {
+      this.onWarn(message);
+    } catch {
+      // A logging failure must never break a profile read.
+    }
+  }
+
+  /**
+   * Rewrites the database file after plaintext secrets were removed from a row.
+   *
+   * SQLite keeps the superseded cell content in free pages and the pre-update frames in the WAL, so the secret
+   * would remain readable in `state.db` / `state.db-wal` even though the row now holds only a reference.
+   * `VACUUM` rebuilds the file from live pages and `wal_checkpoint(TRUNCATE)` drops the WAL frames.
+   */
+  private compactStateDbAfterSecretRemoval(): void {
+    try {
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+      this.db.exec("VACUUM;");
+      this.db.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch (err) {
+      this.warnSecretOnce(
+        "compact-failed",
+        `could not compact state.db after moving credentials to the OS credential store (${err instanceof Error ? err.message : String(err)}); consider deleting stale backups of the data directory`,
+      );
+    }
   }
 
   getProfile(profileId: string): ProfileRecord | null {
@@ -1650,29 +1904,69 @@ export class StateDb {
     auth: ProfileAuthData,
   ): ProfileRecord {
     const now = nowIso();
+    const previous = this.getRawProfileRow(profileId);
+    const refs = previous ? parseProfileSecretRefs(previous.secret_refs_json) : {};
+    const hadPlaintext = previous !== null && profileRowHasPlaintextSecrets(previous);
+    this.stashAuthSecrets(profileId, refs, auth);
+    const authJson = JSON.stringify(stripProfileAuthSecrets(auth as unknown as Record<string, unknown>, refs));
+    const refsJson = stringifyProfileSecretRefs(refs);
     this.db
       .prepare(
-        `INSERT INTO profiles (profile_id, server_url, user_id, auth_json, pending_login_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, NULL, ?, ?)
+        `INSERT INTO profiles (profile_id, server_url, user_id, auth_json, secret_refs_json, pending_login_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, NULL, ?, ?)
          ON CONFLICT(profile_id) DO UPDATE SET
            server_url = excluded.server_url,
            user_id = excluded.user_id,
            auth_json = excluded.auth_json,
+           secret_refs_json = excluded.secret_refs_json,
            pending_login_json = NULL,
            updated_at = excluded.updated_at`,
       )
-      .run(profileId, serverUrl, userId, JSON.stringify(auth), now, now);
+      .run(profileId, serverUrl, userId, authJson, refsJson, now, now);
+    if (hadPlaintext) this.compactStateDbAfterSecretRemoval();
     return this.getProfile(profileId)!;
+  }
+
+  /** Moves the OAuth tokens of `auth` into the credential store; the JSON column keeps only the rest. */
+  private stashAuthSecrets(profileId: string, refs: ProfileSecretRefs, auth: ProfileAuthData): void {
+    this.writeSecret(PROFILE_SECRET_FIELDS.accessToken, profileId, refs, auth.accessToken ?? "");
+    if (typeof auth.refreshToken === "string" && auth.refreshToken.length > 0) {
+      this.writeSecret(PROFILE_SECRET_FIELDS.refreshToken, profileId, refs, auth.refreshToken);
+    } else {
+      // Token exchange without a refresh token must not leave a previous one reachable through the store.
+      this.dropSecret(PROFILE_SECRET_FIELDS.refreshToken, refs);
+    }
+  }
+
+  /** Moves the device secret and E2E private key of `binding` into the credential store. */
+  private stashBindingSecrets(profileId: string, refs: ProfileSecretRefs, binding: ProfileBindingData): void {
+    if (typeof binding.deviceSecret === "string" && binding.deviceSecret.length > 0) {
+      this.writeSecret(PROFILE_SECRET_FIELDS.deviceSecret, profileId, refs, binding.deviceSecret);
+    } else {
+      this.dropSecret(PROFILE_SECRET_FIELDS.deviceSecret, refs);
+    }
+    this.writeSecret(PROFILE_SECRET_FIELDS.e2ePrivateKey, profileId, refs, binding.e2ePrivateKey ?? "");
   }
 
   /** Normal logout: clears user auth while preserving binding, device keys, and paired client allowlist. */
   clearProfileAuth(profileId: string): boolean {
+    const previous = this.getRawProfileRow(profileId);
+    const refs = previous ? parseProfileSecretRefs(previous.secret_refs_json) : {};
+    const hadPlaintext = previous !== null && profileRowHasPlaintextSecrets(previous);
+    const retired = [refs[PROFILE_SECRET_FIELDS.accessToken], refs[PROFILE_SECRET_FIELDS.refreshToken]];
+    delete refs[PROFILE_SECRET_FIELDS.accessToken];
+    delete refs[PROFILE_SECRET_FIELDS.refreshToken];
     const res = this.db
       .prepare(
-        "UPDATE profiles SET auth_json = NULL, pending_login_json = NULL, updated_at = ? WHERE profile_id = ?",
+        "UPDATE profiles SET auth_json = NULL, pending_login_json = NULL, secret_refs_json = ?, updated_at = ? WHERE profile_id = ?",
       )
-      .run(nowIso(), profileId);
-    return Number(res.changes) > 0;
+      .run(stringifyProfileSecretRefs(refs), nowIso(), profileId);
+    const removed = Number(res.changes) > 0;
+    if (removed) {
+      for (const ref of retired) if (ref) this.secretStore.deleteSync(ref);
+      if (hadPlaintext) this.compactStateDbAfterSecretRemoval();
+    }
+    return removed;
   }
 
   /**
@@ -1680,13 +1974,32 @@ export class StateDb {
    * re-enroll cleanly without signing out. Also removes paired clients bound to the revoked keys.
    */
   clearProfileBinding(profileId: string): boolean {
-    return this.transaction(() => {
+    let removed = false;
+    let retired: string[] = [];
+    let hadPlaintext = false;
+    this.transaction(() => {
+      const previous = this.getRawProfileRow(profileId);
+      const refs = previous ? parseProfileSecretRefs(previous.secret_refs_json) : {};
+      hadPlaintext = previous !== null && profileRowHasPlaintextSecrets(previous);
+      retired = [
+        ...(refs[PROFILE_SECRET_FIELDS.deviceSecret] ? [refs[PROFILE_SECRET_FIELDS.deviceSecret]!] : []),
+        ...(refs[PROFILE_SECRET_FIELDS.e2ePrivateKey] ? [refs[PROFILE_SECRET_FIELDS.e2ePrivateKey]!] : []),
+      ];
+      delete refs[PROFILE_SECRET_FIELDS.deviceSecret];
+      delete refs[PROFILE_SECRET_FIELDS.e2ePrivateKey];
       this.db.prepare("DELETE FROM paired_clients WHERE profile_id = ?").run(profileId);
       const res = this.db
-        .prepare("UPDATE profiles SET binding_json = NULL, updated_at = ? WHERE profile_id = ?")
-        .run(nowIso(), profileId);
-      return Number(res.changes) > 0;
+        .prepare(
+          "UPDATE profiles SET binding_json = NULL, secret_refs_json = ?, updated_at = ? WHERE profile_id = ?",
+        )
+        .run(stringifyProfileSecretRefs(refs), nowIso(), profileId);
+      removed = Number(res.changes) > 0;
     });
+    if (removed) {
+      for (const ref of retired) this.secretStore.deleteSync(ref);
+      if (hadPlaintext) this.compactStateDbAfterSecretRemoval();
+    }
+    return removed;
   }
 
   upsertProfileBinding(
@@ -1696,15 +2009,25 @@ export class StateDb {
     binding: ProfileBindingData,
   ): ProfileRecord {
     const now = nowIso();
+    const previous = this.getRawProfileRow(profileId);
+    const refs = previous ? parseProfileSecretRefs(previous.secret_refs_json) : {};
+    const hadPlaintext = previous !== null && profileRowHasPlaintextSecrets(previous);
+    this.stashBindingSecrets(profileId, refs, binding);
+    const bindingJson = JSON.stringify(
+      stripProfileBindingSecrets(binding as unknown as Record<string, unknown>, refs),
+    );
+    const refsJson = stringifyProfileSecretRefs(refs);
     this.db
       .prepare(
-        `INSERT INTO profiles (profile_id, server_url, user_id, binding_json, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?)
+        `INSERT INTO profiles (profile_id, server_url, user_id, binding_json, secret_refs_json, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(profile_id) DO UPDATE SET
            binding_json = excluded.binding_json,
+           secret_refs_json = excluded.secret_refs_json,
            updated_at = excluded.updated_at`,
       )
-      .run(profileId, serverUrl, userId, JSON.stringify(binding), now, now);
+      .run(profileId, serverUrl, userId, bindingJson, refsJson, now, now);
+    if (hadPlaintext) this.compactStateDbAfterSecretRemoval();
     return this.getProfile(profileId)!;
   }
 
@@ -1729,13 +2052,25 @@ export class StateDb {
 
   /** Unbind: removes the profile and cascades deletion of its paired_clients. */
   deleteProfile(profileId: string): boolean {
-    return this.transaction(() => {
+    let removed = false;
+    let refs: string[] = [];
+    let hadPlaintext = false;
+    this.transaction(() => {
       if (this.getActiveProfileId() === profileId) {
         this.setActiveProfileId(null);
       }
+      const previous = this.getRawProfileRow(profileId);
+      refs = previous ? Object.values(parseProfileSecretRefs(previous.secret_refs_json)) : [];
+      hadPlaintext = previous !== null && profileRowHasPlaintextSecrets(previous);
       const res = this.db.prepare("DELETE FROM profiles WHERE profile_id = ?").run(profileId);
-      return Number(res.changes) > 0;
+      removed = Number(res.changes) > 0;
     });
+    if (!removed) return false;
+    // Only retire the credentials once the row is gone: a failed delete must not leave the profile behind
+    // without the secrets it needs to authenticate.
+    for (const ref of refs) this.secretStore.deleteSync(ref);
+    if (hadPlaintext) this.compactStateDbAfterSecretRemoval();
+    return true;
   }
 
   private mapPairedClient(row: SqlRow): PairedClientRecord {

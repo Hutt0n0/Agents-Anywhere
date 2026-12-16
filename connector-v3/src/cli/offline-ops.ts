@@ -7,6 +7,7 @@
  */
 
 import { InvalidArgumentError, MeshCallError } from "meshcall";
+import { assertSafeChildEnv, DangerousChildEnvError } from "../common/child-env.js";
 
 import { assertX25519PublicKey, EXIT_LOCK_UNRESPONSIVE } from "../common/caller.js";
 import { resolveOnlineDeviceName } from "../common/device-name.js";
@@ -479,12 +480,15 @@ export async function offlineMode(
         : binding.mode === "encrypted"
           ? true
           : db.getEffectiveAllowLocalMcp(binding);
+    // Switching to normal restores loopback Local MCP, but Cloud MCP is an explicit opt-in the mode switch
+    // never grants (encrypted mode forbids it; normal mode starts with it off until the user enables it).
+    // Re-running `mode normal` on an already-normal device keeps whatever the user chose.
     const allowCloudMcp =
       nextMode === "encrypted"
         ? false
-        : binding.mode === "encrypted"
-          ? true
-          : db.getEffectiveAllowCloudMcp(binding);
+        : binding.mode === "normal"
+          ? db.getEffectiveAllowCloudMcp(binding)
+          : false;
     const allowMcp = allowLocalMcp || allowCloudMcp;
     if (
       binding.mode !== nextMode ||
@@ -857,6 +861,18 @@ export async function offlineAgentSettings(
       }
     }
     const touchesEnv = patch.env_set !== undefined || patch.env_remove !== undefined;
+    // Same denylist as the live `aa.v3.Agents` path: `LD_PRELOAD` / `NODE_OPTIONS` in an agent's env would run code
+    // in every process the Connector spawns for it, so it is refused at the write boundary here as well.
+    if (patch.env_set !== undefined) {
+      try {
+        assertSafeChildEnv(patch.env_set, "env_set");
+      } catch (err) {
+        if (err instanceof DangerousChildEnvError) {
+          throw new InvalidArgumentError(err.message, { details: { reason: "env_not_allowed" } });
+        }
+        throw err;
+      }
+    }
     const mergeEnv = (current: Record<string, string> | null | undefined): Record<string, string> => {
       const next = { ...(current ?? {}), ...(patch.env_set ?? {}) };
       for (const key of patch.env_remove ?? []) delete next[key];

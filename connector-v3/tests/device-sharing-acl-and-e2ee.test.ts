@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -26,7 +26,15 @@ import {
   parseSharePrincipal,
 } from "../src/common/caller.js";
 import { computeSasCommit } from "../src/common/crockford.js";
-import { COLLABORATOR_ALLOWED_METHODS, DeviceGate, SasPairingManager } from "../src/security/index.js";
+import {
+  ALLOW_COLLABORATORS_ENV,
+  COLLABORATOR_ALLOWED_METHODS,
+  COLLABORATOR_LOCAL_DENY_METHODS,
+  DeviceGate,
+  isCollaboratorMethodAllowed,
+  resolveAllowCollaboratorsFromEnv,
+  SasPairingManager,
+} from "../src/security/index.js";
 import { DeviceAdminService } from "../src/services/device-admin-service.js";
 import { DeviceService } from "../src/services/device-service.js";
 import { PreviewsService } from "../src/services/previews-service.js";
@@ -139,7 +147,9 @@ test("parseSharePrincipal parses valid share principals and rejects owner princi
 
 test("DeviceGate enforces collaborator ACL in normal mode and aborts in-flight streams on closeTunnel", async (t) => {
   const { stateDb } = await makeStateDb(t, "normal");
-  const gate = new DeviceGate({ stateDb });
+  // Collaborators are refused by default (single-user product decision); this test covers the retained,
+  // explicitly re-enabled capability and therefore opts in.
+  const gate = new DeviceGate({ stateDb, allowCollaborators: true });
   t.after(() => gate.dispose());
   const interceptor = gate.createRemoteInterceptor();
 
@@ -227,7 +237,8 @@ test("DeviceGate enforces collaborator ACL in normal mode and aborts in-flight s
 
 test("DeviceGate pins E2EE collaborator role locally (prevents server privilege escalation) & shrink-only revocation preserves owner keys", async (t) => {
   const { stateDb, profileId } = await makeStateDb(t, "encrypted");
-  const gate = new DeviceGate({ stateDb });
+  // Old collaborator behaviour, reachable only with the explicit opt-in (see the default-deny tests below).
+  const gate = new DeviceGate({ stateDb, allowCollaborators: true });
   t.after(() => gate.dispose());
   const interceptor = gate.createRemoteInterceptor();
 
@@ -430,7 +441,15 @@ test("SasPairingManager isolates collaborator lockout buckets from owner and wri
   });
   pairing.resolvePairing({ profileId, pairingId: "pair_owner_ok", decision: "allow" });
   pairing.pairingReveal({ profileId, pairingId: "pair_owner_ok", nonceCBase64Url: ownerPair.nonceC });
-  const ownerApproved = pairing.resolvePairing({ profileId, pairingId: "pair_owner_ok", decision: "approve" });
+  // `approve` only runs with the SAS code the device is displaying (`--yes` skips prompts, never the comparison).
+  const ownerSas = pairing.listPairings(profileId).find((p) => p.pairing_id === "pair_owner_ok")?.sas_code;
+  assert.ok(ownerSas, "owner pairing should be showing a SAS code");
+  const ownerApproved = pairing.resolvePairing({
+    profileId,
+    pairingId: "pair_owner_ok",
+    decision: "approve",
+    expectedSasCode: ownerSas,
+  });
   assert.equal(ownerApproved.paired_client?.role, "owner");
 
   // Another collaborator share can pair & approve, storing collaborator metadata in StateDb.
@@ -458,7 +477,14 @@ test("SasPairingManager isolates collaborator lockout buckets from owner and wri
 
   pairing.resolvePairing({ profileId, pairingId: "pair_collab_ok", decision: "allow" });
   pairing.pairingReveal({ profileId, pairingId: "pair_collab_ok", nonceCBase64Url: c2.nonceC });
-  const collabApproved = pairing.resolvePairing({ profileId, pairingId: "pair_collab_ok", decision: "approve" });
+  const collabSas = pairing.listPairings(profileId).find((p) => p.pairing_id === "pair_collab_ok")?.sas_code;
+  assert.ok(collabSas, "collaborator pairing should be showing a SAS code");
+  const collabApproved = pairing.resolvePairing({
+    profileId,
+    pairingId: "pair_collab_ok",
+    decision: "approve",
+    expectedSasCode: collabSas,
+  });
   assert.equal(collabApproved.paired_client?.role, "collaborator");
   assert.equal(collabApproved.paired_client?.shareId, "dsh_carol");
   assert.equal(collabApproved.paired_client?.userId, "usr_carol");
@@ -684,4 +710,562 @@ test("COLLABORATOR_ALLOWED_METHODS references only real registered RPC methods a
       );
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// P0-2 — a shared conversation must not hand a collaborator the machine
+// ---------------------------------------------------------------------------
+
+test("P0-2: collaborator ACL locally refuses shells and filesystem/attachment writes", () => {
+  // The mirrored SSOT table still lists these (server-v3 owns shrinking it), but the Connector refuses them locally.
+  assert.equal(COLLABORATOR_ALLOWED_METHODS.get("aa.v3.Terminals")?.has("*"), true, "mirror stays 1:1 with the SSOT");
+  assert.equal(isCollaboratorMethodAllowed("aa.v3.Terminals", "create"), false);
+  assert.equal(isCollaboratorMethodAllowed("aa.v3.Terminals", "exec_command"), false);
+  assert.equal(isCollaboratorMethodAllowed("aa.v3.Terminals", "list"), false);
+  for (const [service, method] of [
+    ["aa.v3.Device", "fs_write"],
+    ["aa.v3.Device", "save_attachment"],
+    ["aa.v3.Device", "push_drive_file"],
+    ["aa.v3.Device", "fetch_drive_file"],
+    ["aa.v3.Device", "ensure_project"],
+    ["aa.v3.Device", "update_project"],
+  ] as const) {
+    assert.equal(
+      isCollaboratorMethodAllowed(service, method),
+      false,
+      `${service}/${method} must be denied to collaborators`,
+    );
+  }
+  // Conversation-level reads stay available.
+  for (const [service, method] of [
+    ["aa.v3.Device", "info"],
+    ["aa.v3.Device", "list_projects"],
+    ["aa.v3.Device", "fs_list"],
+    ["aa.v3.Device", "fs_read"],
+    ["aap.v1.Sessions", "send"],
+    ["aap.v1.Sessions", "get_timeline"],
+  ] as const) {
+    assert.equal(isCollaboratorMethodAllowed(service, method), true, `${service}/${method} should stay allowed`);
+  }
+  assert.equal(COLLABORATOR_LOCAL_DENY_METHODS.get("aa.v3.Terminals")?.has("*"), true);
+});
+
+test("P0-2: collaborator reads outside a project root and inside credential dirs are refused", async (t) => {
+  const { stateDb, dir: dataDir } = await makeStateDb(t, "normal");
+  // The collaborator path guard is part of the retained, opt-in capability; default is a flat refusal.
+  const gate = new DeviceGate({ stateDb, allowCollaborators: true });
+  t.after(() => gate.dispose());
+  const interceptor = gate.createRemoteInterceptor();
+  const collabTunnel: Tunnel = {
+    id: "tun_collab_paths",
+    principal: "share:dsh_paths/user:usr_bob/client:web_bob",
+    scopes: [],
+    sealed: false,
+  };
+  const okNext = async () => ({ ok: true });
+
+  const denied = async (method: string, request: Record<string, unknown>, detail: string) => {
+    await assert.rejects(
+      () => interceptor(makeRpcContext({ service: "aa.v3.Device", method, tunnel: collabTunnel }), request, okNext),
+      (err: unknown) =>
+        err instanceof MeshCallError &&
+        err.code === "permission_denied" &&
+        err.details?.reason === "collaborator_path_forbidden" &&
+        err.details?.detail === detail,
+      `expected ${method} ${JSON.stringify(request)} to be denied with ${detail}`,
+    );
+  };
+  const allowed = async (method: string, request: Record<string, unknown>) => {
+    assert.deepEqual(
+      await interceptor(makeRpcContext({ service: "aa.v3.Device", method, tunnel: collabTunnel }), request, okNext),
+      { ok: true },
+      `expected ${method} ${JSON.stringify(request)} to be allowed`,
+    );
+  };
+
+  // No project context at all: a share cannot fall back to browsing the disk.
+  await denied("fs_read", { file_path: `${process.cwd()}/README.md` }, "no_project_context");
+
+  const projectDir = path.join(os.tmpdir(), `aa-v3-share-project-${process.pid}-${Date.now()}`);
+  mkdirSync(projectDir, { recursive: true });
+  t.after(() => rmSync(projectDir, { recursive: true, force: true }));
+  stateDb.ensureProjectForCwd(projectDir);
+
+  // Inside the project: reads work.
+  await allowed("fs_read", { file_path: path.join(projectDir, "src", "main.ts") });
+  await allowed("fs_list", { dir_path: projectDir });
+  await allowed("fs_stat", { file_path: path.join(projectDir, "package.json") });
+  await allowed("git_status", { cwd: projectDir });
+
+  // Outside the project: refused.
+  await denied("fs_read", { file_path: "/etc/passwd" }, "sensitive_path");
+  await denied("fs_list", { dir_path: "/" }, "outside_project");
+  await denied("fs_search", { cwd: os.homedir(), query: "id_rsa" }, "outside_project");
+
+  // Credential directories stay refused even though they live under the home directory.
+  for (const file of [
+    path.join(os.homedir(), ".ssh", "id_rsa"),
+    path.join(os.homedir(), ".aws", "credentials"),
+    path.join(os.homedir(), ".config", "gh", "hosts.yml"),
+    // The Connector's own data directory holds device keys and tokens: never readable by a collaborator.
+    path.join(dataDir, "state.db"),
+    path.join(dataDir, "local-admin.json"),
+  ]) {
+    await denied("fs_read", { file_path: file }, "sensitive_path");
+  }
+  // Traversal out of the project is refused as well (resolved before comparison).
+  await denied("fs_read", { file_path: path.join(projectDir, "..", "..", "..", "..", "etc", "passwd") }, "outside_project");
+  await denied("fs_read", { file_path: path.join(projectDir, "..", "sibling.txt") }, "outside_project");
+
+  // The same requests from the OWNER are untouched by the collaborator path rule.
+  const ownerInterceptor = interceptor;
+  let ownerSeen = 0;
+  await ownerInterceptor(
+    makeRpcContext({
+      service: "aa.v3.Device",
+      method: "fs_read",
+      tunnel: { id: "tun_owner_paths", principal: "user:usr_owner/client:cli", scopes: [], sealed: false },
+    }),
+    { file_path: os.homedir() },
+    async () => {
+      ownerSeen += 1;
+      return { ok: true };
+    },
+  );
+  assert.equal(ownerSeen, 1, "owner calls are not restricted by the collaborator path rule");
+});
+
+// ---------------------------------------------------------------------------
+// Solo deployment — the product only manages the owner's own device, so a
+// collaborator identity is refused for EVERY service/method (default deny).
+// The ACL tables above are retained, and reachable only with the explicit
+// `AA_CONNECTOR_ALLOW_COLLABORATORS` opt-in.
+// ---------------------------------------------------------------------------
+
+const okNext = async () => ({ ok: true });
+
+function isCollaboratorDisabled(err: unknown, service: string, method: string): boolean {
+  return (
+    err instanceof MeshCallError &&
+    err.code === "permission_denied" &&
+    err.details?.reason === "collaborator_disabled" &&
+    err.details?.service === service &&
+    err.details?.method === method
+  );
+}
+
+/** Runs `fn` with `AA_CONNECTOR_ALLOW_COLLABORATORS` removed, restoring the previous value afterwards. */
+function withoutAllowCollaboratorsEnv(t: test.TestContext): void {
+  const previous = process.env[ALLOW_COLLABORATORS_ENV];
+  delete process.env[ALLOW_COLLABORATORS_ENV];
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env[ALLOW_COLLABORATORS_ENV];
+    } else {
+      process.env[ALLOW_COLLABORATORS_ENV] = previous;
+    }
+  });
+}
+
+test("SOLO-1: collaborator tunnel is refused for every business service in normal mode, owner unaffected", async (t) => {
+  const { stateDb } = await makeStateDb(t, "normal");
+  withoutAllowCollaboratorsEnv(t);
+  assert.equal(resolveAllowCollaboratorsFromEnv(), false, "collaborators must be off unless explicitly enabled");
+
+  const gate = new DeviceGate({ stateDb });
+  t.after(() => gate.dispose());
+  const interceptor = gate.createRemoteInterceptor();
+
+  const projectDir = mkdtempSync(path.join(os.tmpdir(), "aa-solo-project-"));
+  t.after(() => rmSync(projectDir, { recursive: true, force: true }));
+  stateDb.ensureProjectForCwd(projectDir);
+  const insideFile = path.join(projectDir, "src", "main.ts");
+
+  const collabTunnel: Tunnel = {
+    id: "tun_solo_collab",
+    principal: "share:dsh_solo/user:usr_bob/client:web_bob",
+    scopes: [],
+    sealed: false,
+  };
+
+  // These methods were previously reachable for collaborators (allowlisted, and the fs_read path is inside a
+  // project root); now identity alone is enough to refuse them.
+  const cases: Array<[string, string, Record<string, unknown>]> = [
+    ["aap.v1.Sessions", "get_sessions", {}],
+    ["aa.v3.Device", "fs_read", { file_path: insideFile }],
+    ["aa.v3.Terminals", "create", { cwd: projectDir }],
+    ["aap.v1.Agents", "get_agents", {}],
+    ["aa.v3.Previews", "list", {}],
+    ["aa.v3.Logs", "list", {}],
+    ["aa.v3.Device", "fs_write", { file_path: insideFile, content: "x" }],
+  ];
+
+  for (const [service, method, request] of cases) {
+    let reached = 0;
+    await assert.rejects(
+      () =>
+        interceptor(
+          makeRpcContext({ service, method, tunnel: collabTunnel }),
+          request,
+          async () => {
+            reached += 1;
+            return { ok: true };
+          },
+        ),
+      (err: unknown) => isCollaboratorDisabled(err, service, method),
+      `expected collaborator_disabled for ${service}/${method}`,
+    );
+    assert.equal(reached, 0, `${service}/${method} must never reach the service handler for a collaborator`);
+  }
+
+  // Owner control: exactly the same calls still reach their handlers.
+  const ownerTunnel: Tunnel = {
+    id: "tun_solo_owner",
+    principal: "user:usr_owner/client:cli",
+    scopes: [],
+    sealed: false,
+  };
+  for (const [service, method, request] of cases) {
+    let reached = 0;
+    assert.deepEqual(
+      await interceptor(
+        makeRpcContext({ service, method, tunnel: ownerTunnel }),
+        request,
+        async () => {
+          reached += 1;
+          return { ok: true };
+        },
+      ),
+      { ok: true },
+      `owner must still reach ${service}/${method}`,
+    );
+    assert.equal(reached, 1, `owner must reach ${service}/${method}`);
+  }
+});
+
+test("SOLO-2: collaborator E2EE client is refused in encrypted mode even with project context and a spoofed owner principal", async (t) => {
+  const { stateDb, profileId } = await makeStateDb(t, "encrypted");
+  withoutAllowCollaboratorsEnv(t);
+  const gate = new DeviceGate({ stateDb });
+  t.after(() => gate.dispose());
+  const interceptor = gate.createRemoteInterceptor();
+
+  const projectDir = mkdtempSync(path.join(os.tmpdir(), "aa-solo-e2e-project-"));
+  t.after(() => rmSync(projectDir, { recursive: true, force: true }));
+  stateDb.ensureProjectForCwd(projectDir);
+  const insideFile = path.join(projectDir, "src", "main.ts");
+
+  const collabKey = await generateE2EKey();
+  const ownerKey = await generateE2EKey();
+  stateDb.upsertPairedClient({
+    profileId,
+    clientPubKey: collabKey.publicKey,
+    clientLabel: "Bob Chrome",
+    platform: "web",
+    role: "collaborator",
+    shareId: "dsh_e2e_solo",
+    userId: "usr_bob",
+    userDisplayName: "Bob",
+  });
+  stateDb.upsertPairedClient({
+    profileId,
+    clientPubKey: ownerKey.publicKey,
+    clientLabel: "Alice iPhone",
+    platform: "ios",
+    role: "owner",
+  });
+
+  // A compromised control plane hands the collaborator key an OWNER tunnel principal; the locally paired
+  // `role = 'collaborator'` still pins the identity and the call is refused.
+  const spoofedOwnerTunnel: Tunnel = {
+    id: "tun_solo_e2e",
+    principal: "user:usr_owner/client:spoofed",
+    scopes: [],
+    sealed: true,
+  };
+  const cases: Array<[string, string, Record<string, unknown>]> = [
+    ["aap.v1.Sessions", "get_sessions", {}],
+    ["aa.v3.Device", "fs_read", { file_path: insideFile }],
+    ["aa.v3.Terminals", "create", {}],
+  ];
+  for (const [service, method, request] of cases) {
+    await assert.rejects(
+      () =>
+        interceptor(
+          makeRpcContext({
+            service,
+            method,
+            tunnel: spoofedOwnerTunnel,
+            e2ePeerKey: collabKey.publicKey,
+          }),
+          request,
+          okNext,
+        ),
+      (err: unknown) => isCollaboratorDisabled(err, service, method),
+      `expected collaborator_disabled for ${service}/${method}`,
+    );
+  }
+
+  // Same for a stale `share:` tunnel principal over the owner's paired key (identity still resolves to collaborator).
+  await assert.rejects(
+    () =>
+      interceptor(
+        makeRpcContext({
+          service: "aap.v1.Sessions",
+          method: "get_sessions",
+          tunnel: {
+            id: "tun_solo_e2e_share",
+            principal: "share:dsh_e2e_solo/user:usr_bob/client:web",
+            scopes: [],
+            sealed: true,
+          },
+          e2ePeerKey: ownerKey.publicKey,
+        }),
+        {},
+        okNext,
+      ),
+    (err: unknown) => err instanceof MeshCallError && err.details?.reason === "collaborator_disabled",
+  );
+
+  // Owner control: identical calls still succeed.
+  let ownerSeen = 0;
+  for (const [service, method, request] of cases) {
+    await interceptor(
+      makeRpcContext({
+        service,
+        method,
+        tunnel: spoofedOwnerTunnel,
+        e2ePeerKey: ownerKey.publicKey,
+      }),
+      request,
+      async () => {
+        ownerSeen += 1;
+        return { ok: true };
+      },
+    );
+  }
+  assert.equal(ownerSeen, cases.length, "owner E2EE calls must be unaffected");
+});
+
+test("SOLO-3: authorizeE2EPeer refuses a collaborator-paired key while sharing is disabled, and accepts it after opt-in", async (t) => {
+  const { stateDb, profileId } = await makeStateDb(t, "encrypted");
+  withoutAllowCollaboratorsEnv(t);
+
+  const collabKey = await generateE2EKey();
+  const ownerKey = await generateE2EKey();
+  stateDb.upsertPairedClient({
+    profileId,
+    clientPubKey: collabKey.publicKey,
+    clientLabel: "Bob Chrome",
+    role: "collaborator",
+    shareId: "dsh_peer_solo",
+    userId: "usr_bob",
+  });
+  stateDb.upsertPairedClient({
+    profileId,
+    clientPubKey: ownerKey.publicKey,
+    clientLabel: "Alice iPhone",
+    role: "owner",
+  });
+
+  const sealedTunnel: Tunnel = {
+    id: "tun_solo_peer",
+    principal: "user:usr_owner/client:cli",
+    scopes: [],
+    sealed: true,
+  };
+  const peer = (peerKey: string) => ({
+    protocol: "Noise_IK_25519_AESGCM_SHA256",
+    session: "solo-peer",
+    peerKey,
+    pairingId: null,
+    tunnel: sealedTunnel,
+  });
+
+  const gate = new DeviceGate({ stateDb });
+  t.after(() => gate.dispose());
+  assert.equal(gate.authorizeE2EPeer(peer(collabKey.publicKey)), false, "collaborator key must not open an E2E session");
+  assert.equal(stateDb.getPairedClient(profileId, collabKey.publicKey)?.lastSeenAt, null, "refused peer must not be touched");
+  assert.equal(gate.authorizeE2EPeer(peer(ownerKey.publicKey)), true, "owner key still pairs");
+
+  const optedIn = new DeviceGate({ stateDb, allowCollaborators: true });
+  t.after(() => optedIn.dispose());
+  assert.equal(optedIn.authorizeE2EPeer(peer(collabKey.publicKey)), true, "opt-in restores the old handshake behaviour");
+});
+
+test("SOLO-4: AA_CONNECTOR_ALLOW_COLLABORATORS=1 restores the previous restricted collaborator behaviour", async (t) => {
+  const { stateDb } = await makeStateDb(t, "normal");
+  const previous = process.env[ALLOW_COLLABORATORS_ENV];
+  process.env[ALLOW_COLLABORATORS_ENV] = "1";
+  t.after(() => {
+    if (previous === undefined) {
+      delete process.env[ALLOW_COLLABORATORS_ENV];
+    } else {
+      process.env[ALLOW_COLLABORATORS_ENV] = previous;
+    }
+  });
+
+  assert.equal(resolveAllowCollaboratorsFromEnv(), true);
+  for (const raw of ["0", "false", "no", "off", ""]) {
+    assert.equal(
+      resolveAllowCollaboratorsFromEnv({ [ALLOW_COLLABORATORS_ENV]: raw } as NodeJS.ProcessEnv),
+      false,
+      `"${raw}" must not enable collaborators`,
+    );
+  }
+
+  const projectDir = mkdtempSync(path.join(os.tmpdir(), "aa-solo-optin-project-"));
+  t.after(() => rmSync(projectDir, { recursive: true, force: true }));
+  stateDb.ensureProjectForCwd(projectDir);
+  const insideFile = path.join(projectDir, "src", "main.ts");
+
+  // Env-driven opt-in: the Connector falls back to the previous (still restricted) collaborator behaviour.
+  const gate = new DeviceGate({ stateDb });
+  t.after(() => gate.dispose());
+  const interceptor = gate.createRemoteInterceptor();
+  const collabTunnel: Tunnel = {
+    id: "tun_solo_optin",
+    principal: "share:dsh_optin/user:usr_bob/client:web_bob",
+    scopes: [],
+    sealed: false,
+  };
+
+  // Conversation-level methods the retained ACL allows still succeed...
+  for (const [service, method, request] of [
+    ["aap.v1.Sessions", "get_sessions", {}],
+    ["aa.v3.Device", "fs_read", { file_path: insideFile }],
+  ] as Array<[string, string, Record<string, unknown>]>) {
+    assert.deepEqual(
+      await interceptor(makeRpcContext({ service, method, tunnel: collabTunnel }), request, okNext),
+      { ok: true },
+      `${service}/${method} should be allowed again after the opt-in`,
+    );
+  }
+
+  // ...while the P0-2 local deny list still refuses the machine-reaching methods.
+  for (const [service, method] of [
+    ["aa.v3.Terminals", "create"],
+    ["aa.v3.Device", "fs_write"],
+  ] as Array<[string, string]>) {
+    await assert.rejects(
+      () => interceptor(makeRpcContext({ service, method, tunnel: collabTunnel }), {}, okNext),
+      (err: unknown) => err instanceof MeshCallError && err.details?.reason === "collaborator_forbidden",
+      `${service}/${method} must stay denied with the opt-in`,
+    );
+  }
+
+  // An explicit `allowCollaborators: false` still wins over the env var (defence in depth for embedders).
+  const forcedOff = new DeviceGate({ stateDb, allowCollaborators: false });
+  t.after(() => forcedOff.dispose());
+  await assert.rejects(
+    () =>
+      forcedOff
+        .createRemoteInterceptor()(
+          makeRpcContext({ service: "aap.v1.Sessions", method: "get_sessions", tunnel: collabTunnel }),
+          {},
+          okNext,
+        ),
+    (err: unknown) => isCollaboratorDisabled(err, "aap.v1.Sessions", "get_sessions"),
+  );
+});
+
+test("SOLO-5: local client, LocalAdmin and MCP/control-plane paths are unaffected by the collaborator shutdown", async (t) => {
+  const { stateDb, profileId } = await makeStateDb(t, "normal");
+  withoutAllowCollaboratorsEnv(t);
+  const profile = stateDb.getProfile(profileId);
+  assert.ok(profile?.binding);
+  stateDb.upsertProfileBinding(profileId, profile.serverUrl, profile.userId, {
+    ...profile.binding,
+    allowMcp: true,
+    allowLocalMcp: true,
+    allowCloudMcp: true,
+  });
+
+  const gate = new DeviceGate({ stateDb });
+  t.after(() => gate.dispose());
+  const localInterceptor = gate.createLocalInterceptor();
+  const remoteInterceptor = gate.createRemoteInterceptor();
+
+  // Local client: business services stay available, unrestricted by the collaborator rules.
+  let localCaller: ReturnType<typeof getCurrentCaller>;
+  assert.deepEqual(
+    await localInterceptor(
+      makeRpcContext({ service: "aa.v3.Device", method: "fs_read", tokenPrincipal: "local_client:web" }),
+      { file_path: "/etc/passwd" },
+      async () => {
+        localCaller = getCurrentCaller();
+        return { ok: true };
+      },
+    ),
+    { ok: true },
+  );
+  assert.equal(localCaller?.kind, "local_client");
+  assert.equal(localCaller?.role, "owner");
+
+  // LocalAdmin: still gated on local admin credentials only.
+  let adminCaller: ReturnType<typeof getCurrentCaller>;
+  assert.deepEqual(
+    await localInterceptor(
+      makeRpcContext({ service: "aa.v3.LocalAdmin", method: "status", tokenPrincipal: "local_admin:cli" }),
+      {},
+      async () => {
+        adminCaller = getCurrentCaller();
+        return { ok: true };
+      },
+    ),
+    { ok: true },
+  );
+  assert.equal(adminCaller?.kind, "local_admin");
+
+  // Cloud MCP direct calls keep their own allowlist (unchanged by the collaborator shutdown).
+  let mcpSeen = 0;
+  await remoteInterceptor(
+    makeRpcContext({
+      service: "aa.v3.Device",
+      method: "info",
+      tokenPrincipal: "mcp:cli",
+      metadata: { "aa-caller": "mcp" },
+    }),
+    {},
+    async () => {
+      mcpSeen += 1;
+      return { ok: true };
+    },
+  );
+  assert.equal(mcpSeen, 1, "MCP read-only Device call must stay allowed");
+  await assert.rejects(
+    () =>
+      remoteInterceptor(
+        makeRpcContext({
+          service: "aa.v3.Logs",
+          method: "list",
+          tokenPrincipal: "mcp:cli",
+          metadata: { "aa-caller": "mcp" },
+        }),
+        {},
+        okNext,
+      ),
+    (err: unknown) => err instanceof MeshCallError && err.details?.reason === "mcp_forbidden",
+  );
+
+  // Control-plane direct calls keep the read-only summary allowlist.
+  let cpSeen = 0;
+  await remoteInterceptor(
+    makeRpcContext({ service: "aap.v1.Sessions", method: "get_sessions", tokenPrincipal: "cp:aa-server" }),
+    {},
+    async () => {
+      cpSeen += 1;
+      return { ok: true };
+    },
+  );
+  assert.equal(cpSeen, 1, "control-plane summary call must stay allowed");
+  await assert.rejects(
+    () =>
+      remoteInterceptor(
+        makeRpcContext({ service: "aa.v3.Terminals", method: "create", tokenPrincipal: "cp:aa-server" }),
+        {},
+        okNext,
+      ),
+    (err: unknown) => err instanceof MeshCallError && err.details?.reason === "mcp_forbidden",
+  );
 });

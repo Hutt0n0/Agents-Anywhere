@@ -25,6 +25,11 @@ import { StateDb } from "../src/storage/state-db.js";
 
 const INSTANCE_ID = "dev-s2b-1";
 
+// The drive tests below download from / upload to a loopback HTTP server. The egress guard (common/egress.ts) blocks
+// loopback by default, so this file opts that one host back in — the same `AA_EGRESS_ALLOW_HOSTS` escape hatch an
+// operator running a self-hosted drive endpoint would use.
+process.env.AA_EGRESS_ALLOW_HOSTS = "127.0.0.1,localhost,::1";
+
 function makeTempDir(t: test.TestContext, prefix: string): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

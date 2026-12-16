@@ -13,7 +13,6 @@ import type { Readable, Writable } from "node:stream";
 
 import {
   bareOriginControlFallback,
-  DEFAULT_CLOUD_SERVER_URL,
   displayServerUrl,
   normalizeCliServerUrl,
 } from "../common/paths.js";
@@ -32,7 +31,6 @@ export interface AnsiStyle {
 
 export {
   bareOriginControlFallback,
-  DEFAULT_CLOUD_SERVER_URL,
   displayServerUrl,
   normalizeCliServerUrl,
 };

@@ -69,6 +69,18 @@ node dist/src/cli.js local-token [--scopes s1,s2] [--tunnel]
 - **不提交 lockfile 与产物**：`yarn.lock`、`dist/`、`*.db` 均被 `.gitignore` 忽略，请勿手动加入版本控制。
 - **外部控制面联调边界**：`CloudClient` 里的 `/auth/device/*`、`/devices/*`、`/previews` 按 RFC 8628 及 v3 架构提案实现，待 `server-v3` 落地后做真实联调。
 
+## 长期凭据的存放位置
+
+设备密钥、端到端加密私钥以及登录后的访问/刷新令牌属于长期凭据，默认存放进操作系统凭据库，`state.db` 里只留引用（`e2ePublicKey` 等非机密字段仍在库里）：
+
+| 平台 | 使用的凭据库 | 凭据库不可用时 |
+| --- | --- | --- |
+| macOS | 登录钥匙串（`security`） | 回退为 `state.db` 明文（目录 `0700` / 文件 `0600`），并记录一次警告 |
+| Linux | Secret Service（`secret-tool`，需要 D-Bus 与 libsecret） | 同上 |
+| Windows | 暂未接入（`cmdkey` 无法取回密钥，DPAPI 需原生模块） | 同上 |
+
+调用系统命令时都有超时保护，密钥只经标准输入传递（不会出现在 `ps` 的命令行里）。从旧版本升级时，第一次读取账号会把这些字段透明迁移到凭据库并清理库内明文；凭据库不可用时保持明文、行为与旧版本一致，绝不因为凭据库缺失而无法启动。可用 `AA_CONNECTOR_SECRET_BACKEND` 覆盖探测结果（`auto`（默认）/`plaintext`/`memory`/`keychain`/`secret-tool`）；在容器、CI 或无法访问钥匙串的环境里设成 `plaintext` 可以跳过探测。
+
 ## 相关文档
 
 - [AA v3 新版全栈架构整理方案](../docs/v3/next-architecture-proposal.md)

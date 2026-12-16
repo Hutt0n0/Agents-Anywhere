@@ -17,11 +17,11 @@ import { runCli } from "../src/cli/cli-runner.js";
 import {
   bareOriginControlFallback,
   canOpenBrowser,
-  DEFAULT_CLOUD_SERVER_URL,
   displayServerUrl,
   normalizeCliServerUrl,
 } from "../src/cli/cli-interactive.js";
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from "../src/common/caller.js";
+import { DEFAULT_CLOUD_SERVER_URL } from "../src/common/paths.js";
 import { ConnectorHost } from "../src/host/connector-host.js";
 import type { ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
 import { computeSasCommit } from "../src/common/crockford.js";
@@ -53,16 +53,29 @@ function jsonResp(status: number, body?: unknown): Response {
 }
 
 test("normalizeCliServerUrl, bareOriginControlFallback, displayServerUrl, and canOpenBrowser guards", () => {
-  assert.equal(normalizeCliServerUrl("v3.agents-anywhere.com"), DEFAULT_CLOUD_SERVER_URL);
-  assert.equal(normalizeCliServerUrl("https://v3.agents-anywhere.com/"), DEFAULT_CLOUD_SERVER_URL);
-  assert.equal(normalizeCliServerUrl("https://v3.agents-anywhere.com/api/control/"), DEFAULT_CLOUD_SERVER_URL);
+  // No cloud server is baked in; a bare host is preserved verbatim and the caller
+  // has to supply an explicit `/api/control` path (or rely on bareOriginControlFallback).
+  assert.equal(DEFAULT_CLOUD_SERVER_URL, "");
+  assert.equal(normalizeCliServerUrl(""), "");
+  assert.equal(normalizeCliServerUrl("aa.example.test"), "https://aa.example.test");
+  assert.equal(normalizeCliServerUrl("https://aa.example.test/"), "https://aa.example.test");
+  assert.equal(
+    normalizeCliServerUrl("https://aa.example.test/api/control/"),
+    "https://aa.example.test/api/control",
+  );
   assert.equal(normalizeCliServerUrl("aa.company.local"), "https://aa.company.local");
   assert.equal(normalizeCliServerUrl("localhost:8000"), "http://localhost:8000");
   assert.equal(normalizeCliServerUrl("127.0.0.1:8080/api/control/"), "http://127.0.0.1:8080/api/control");
 
+  // A bare path has no host. Prefixing a scheme would make `new URL` read "api" as the host and
+  // produce the bogus `https://api/control`, which then failed as an opaque "fetch failed".
+  assert.equal(normalizeCliServerUrl("/api/control"), "");
+  assert.equal(normalizeCliServerUrl("/api/control/"), "");
+  assert.equal(normalizeCliServerUrl("/"), "");
+
   assert.equal(bareOriginControlFallback("https://my.host"), "https://my.host/api/control");
   assert.equal(bareOriginControlFallback("https://my.host/api/control"), null);
-  assert.equal(displayServerUrl("https://v3.agents-anywhere.com/api/control"), "https://v3.agents-anywhere.com");
+  assert.equal(displayServerUrl("https://aa.example.test/api/control"), "https://aa.example.test");
 
   assert.equal(canOpenBrowser({ SSH_CONNECTION: "1.2.3.4 22 5.6.7.8 22" }, "darwin"), false);
   assert.equal(canOpenBrowser({ SSH_TTY: "/dev/pts/0" }, "linux"), false);
@@ -82,46 +95,63 @@ test("aa-connector --help documents login --no-browser and pair allow/approve/re
   assert.match(cap.out, /pair \[list \[--all\] \| watch \| allow \[id\] \[--wait\] \| approve \[id\] --code XXXX-XXXX \| reject \[id\]\]/);
 });
 
-test("aa-connector login defaults to official cloud server, auto-opens browser, avoids pending spam, and respects --no-browser", async (t) => {
+test("aa-connector login requires an explicit server, auto-opens browser, avoids pending spam, and respects --no-browser", async (t) => {
   const dataDir = makeTempDir(t);
+  const SERVER = "https://aa.example.test/api/control";
   const requests: string[] = [];
   let pollCalls = 0;
 
   const fetchImpl = (async (input, init) => {
     const url = typeof input === "string" ? input : input.toString();
     requests.push(`${(init?.method ?? "GET").toUpperCase()} ${url}`);
-    if (url === `${DEFAULT_CLOUD_SERVER_URL}/auth/device/start`) {
+    if (url === `${SERVER}/auth/device/start`) {
       return jsonResp(200, {
-        device_code: "dc-official-1",
+        device_code: "dc-selfhost-1",
         user_code: "ABCD-EFGH",
-        verification_uri: "https://v3.agents-anywhere.com/claim",
-        verification_uri_complete: "https://v3.agents-anywhere.com/claim?code=ABCD-EFGH",
+        verification_uri: "https://aa.example.test/claim",
+        verification_uri_complete: "https://aa.example.test/claim?code=ABCD-EFGH",
         access_level: "device",
         expires_at: new Date(Date.now() + 300_000).toISOString(),
         interval: 0.02,
       });
     }
-    if (url === `${DEFAULT_CLOUD_SERVER_URL}/auth/device/poll`) {
+    if (url === `${SERVER}/auth/device/poll`) {
       pollCalls += 1;
       if (pollCalls === 1) {
         return jsonResp(428, { error: "authorization_pending", interval: 0.02 });
       }
       return jsonResp(200, {
-        access_token: "at-official",
-        refresh_token: "rt-official",
+        access_token: "at-selfhost",
+        refresh_token: "rt-selfhost",
         token_type: "bearer",
         expires_in: 3600,
         access_level: "device",
-        user: { id: "u-official", email: "alice@example.com", display_name: "Alice" },
+        user: { id: "u-selfhost", email: "alice@example.com", display_name: "Alice" },
       });
     }
     return jsonResp(404, { detail: "not found" });
   }) as typeof fetch;
 
-  // 1. Default interactive TTY login: no --server needed, opens browser once, clean output without pending spam.
+  // 1. No server configured and none baked in: fail fast with actionable guidance,
+  //    never silently falling back to someone else's control plane.
+  const capMissing = makeCapture();
+  const missingCode = await runCli(["--data-dir", dataDir, "login"], {
+    stdout: capMissing.stdout,
+    stderr: capMissing.stderr,
+    isTTY: true,
+    env: { NO_COLOR: "1" },
+    fetchImpl,
+    installSignalHandlers: false,
+    openUrl: () => true,
+  });
+  assert.equal(missingCode, EXIT_USAGE);
+  assert.match(capMissing.err, /--server/);
+  assert.equal(requests.length, 0, "must not contact any server without explicit configuration");
+
+  // 2. Explicit --server: opens the browser once and keeps output free of pending spam.
   const openedUrls: string[] = [];
   const cap = makeCapture();
-  const code = await runCli(["--data-dir", dataDir, "login"], {
+  const code = await runCli(["--data-dir", dataDir, "login", "--server", SERVER], {
     stdout: cap.stdout,
     stderr: cap.stderr,
     isTTY: true,
@@ -135,8 +165,8 @@ test("aa-connector login defaults to official cloud server, auto-opens browser, 
   });
 
   assert.equal(code, EXIT_OK, cap.err);
-  assert.equal(requests[0], `POST ${DEFAULT_CLOUD_SERVER_URL}/auth/device/start`);
-  assert.deepEqual(openedUrls, ["https://v3.agents-anywhere.com/claim?code=ABCD-EFGH"]);
+  assert.equal(requests[0], `POST ${SERVER}/auth/device/start`);
+  assert.deepEqual(openedUrls, ["https://aa.example.test/claim?code=ABCD-EFGH"]);
   assert.match(cap.out, /Sign in to Agents Anywhere/);
   assert.match(cap.out, /ABCD-EFGH/);
   assert.match(cap.out, /Opened your browser automatically/);
@@ -144,11 +174,13 @@ test("aa-connector login defaults to official cloud server, auto-opens browser, 
   assert.match(cap.out, /Signed in as alice@example\.com \(device access\)/);
   assert.match(cap.out, /aa-connector online/);
 
-  // 2. --no-browser suppresses browser launch; `orches login` gives `orches devices` next-step hint.
+  // 3. --no-browser suppresses browser launch; `orches login` gives `orches devices` next-step hint.
   pollCalls = 0;
   openedUrls.length = 0;
   const capOrches = makeCapture();
-  const orchesCode = await runCli(["--data-dir", dataDir, "orches", "login", "--no-browser"], {
+  const orchesCode = await runCli(
+    ["--data-dir", dataDir, "orches", "login", "--no-browser", "--server", SERVER],
+    {
     stdout: capOrches.stdout,
     stderr: capOrches.stderr,
     isTTY: true,
@@ -159,7 +191,8 @@ test("aa-connector login defaults to official cloud server, auto-opens browser, 
       openedUrls.push(target);
       return true;
     },
-  });
+    },
+  );
   assert.equal(orchesCode, EXIT_OK, capOrches.err);
   assert.deepEqual(openedUrls, [], "--no-browser must skip browser launch");
   assert.match(capOrches.out, /Open the URL above on any device/);

@@ -25,7 +25,8 @@ import {
   type RouterScope,
 } from "meshcall";
 
-import { ensureSecureDirSync, writeAtomicFileSync } from "../common/paths.js";
+import { ensureDataDirSync, writeAtomicFileSync } from "../common/paths.js";
+import { isLoopbackHost } from "../common/egress.js";
 import { BUSINESS_SERVICES, LOCAL_ADMIN_SERVICE } from "../security/device-gate.js";
 
 export const LOCAL_ROUTER_AUTH_FILE = "local-router-auth.json";
@@ -49,8 +50,14 @@ const PRINCIPAL_SUFFIX_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export interface LocalRouterHostOptions {
   /** Directory holding the 0600 auth file. */
   dataDir: string;
-  /** Listen host (defaults to 127.0.0.1). */
+  /** Listen host (defaults to 127.0.0.1). Anything non-loopback additionally requires `allowLan`. */
   host?: string;
+  /**
+   * Permit binding the local Router to a non-loopback address. Off by default: the Router hands out tokens for
+   * every business service, so exposing it on the LAN means anyone on the network who learns the password can drive
+   * this device.
+   */
+  allowLan?: boolean;
   /** Listen port (defaults to 0 = ephemeral). */
   port?: number;
   /** Explicit `meshcall-router` binary (defaults to meshcall's lookup / `MESHCALL_ROUTER_BINARY`). */
@@ -159,7 +166,18 @@ export class LocalRouterHost {
   }
 
   async #doStart(): Promise<LocalRouterDescriptor> {
-    ensureSecureDirSync(this.options.dataDir);
+    ensureDataDirSync(this.options.dataDir);
+    const listenHost = this.options.host ?? "127.0.0.1";
+    if (!isLoopbackHost(listenHost)) {
+      if (this.options.allowLan !== true) {
+        throw new Error(
+          `Refusing to bind the local Router to non-loopback host ${listenHost}: this exposes every local service credential to the network. Re-run with --allow-lan if that is really intended.`,
+        );
+      }
+      process.stderr.write(
+        `\u26a0\uFE0F  aa-connector: local Router listening on ${listenHost} (\u975e loopback) \u2014 anyone who can reach this port may drive this device. Prefer 127.0.0.1.\n`,
+      );
+    }
     this.#password = randomBytes(24).toString("base64url");
 
     const services = [LOCAL_ADMIN_SERVICE, ...BUSINESS_SERVICES];
@@ -187,7 +205,7 @@ export class LocalRouterHost {
       process.env.MESHCALL_ROUTER_BREAKER_COOLDOWN ??= "1ms";
       try {
         router = await LocalRouter.start({
-          host: this.options.host ?? "127.0.0.1",
+          host: listenHost,
           port: this.options.port ?? 0,
           authFile: this.authFilePath,
           binaryPath: findRouterBinary(this.options.binaryPath),

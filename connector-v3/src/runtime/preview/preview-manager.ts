@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { inheritedEnv } from "../../common/child-env.js";
+import { isLoopbackHost } from "../../common/egress.js";
 import { ensureSecureDirSync, writeAtomicFileSync } from "../../common/paths.js";
 import type { LogStore } from "../../storage/log-store.js";
 
@@ -151,6 +152,12 @@ export interface PreviewManagerOptions {
   readyTimeoutMs?: number;
   /** Optional resolver returning an HTTP/SOCKS5 proxy URL (`transport.proxyURL`) for reaching frps. */
   getProxyUrl?: (frpHost: string, frpPort: number) => Promise<string | null> | string | null;
+  /**
+   * Extra `local_host` values a preview may expose besides loopback. Empty by default: exposing another machine on
+   * the LAN through a public preview URL is a deliberate operator decision, not something a caller can ask for.
+   * Falls back to the `AA_PREVIEW_ALLOW_LOCAL_HOSTS` environment variable (comma separated).
+   */
+  allowedLocalHosts?: readonly string[];
 }
 
 const DEFAULT_LOCAL_HOST = "127.0.0.1";
@@ -159,6 +166,16 @@ const DEFAULT_KILL_GRACE_MS = 2000;
 const DEFAULT_READY_TIMEOUT_MS = 3000;
 const DEFAULT_FRP_POOL_COUNT = 3;
 const LOCAL_HOST_RE = /^[A-Za-z0-9._:\-[\]]{1,255}$/;
+/** Environment variable operators use to expose a non-loopback preview target host. */
+export const PREVIEW_ALLOW_LOCAL_HOSTS_ENV = "AA_PREVIEW_ALLOW_LOCAL_HOSTS";
+
+function parseAllowedLocalHosts(raw: string | undefined): string[] {
+  if (typeof raw !== "string") return [];
+  return raw
+    .split(/[,\s]+/u)
+    .map((entry) => entry.trim().toLowerCase().replace(/^\[/u, "").replace(/\]$/u, ""))
+    .filter((entry) => entry.length > 0);
+}
 const SAFE_ID_RE = /^[A-Za-z0-9._-]{1,128}$/;
 
 function tomlString(value: string): string {
@@ -641,6 +658,7 @@ export class PreviewManager {
   private readonly maxPreviews: number;
   private readonly readyTimeoutMs: number;
   private readonly getProxyUrl?: (frpHost: string, frpPort: number) => Promise<string | null> | string | null;
+  private readonly allowedLocalHosts: readonly string[];
   private readonly previews = new Map<string, ActivePreview>();
   private readonly listeners = new Set<(event: PreviewEvent) => void>();
   private disposed = false;
@@ -651,6 +669,11 @@ export class PreviewManager {
     this.maxPreviews = options.maxPreviews ?? DEFAULT_MAX_PREVIEWS;
     this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
     this.getProxyUrl = options.getProxyUrl;
+    const configured =
+      options.allowedLocalHosts !== undefined
+        ? options.allowedLocalHosts.map((entry) => entry.trim().toLowerCase())
+        : parseAllowedLocalHosts(process.env[PREVIEW_ALLOW_LOCAL_HOSTS_ENV]);
+    this.allowedLocalHosts = configured.filter((entry) => entry.length > 0);
     this.frpcRunner =
       options.frpcRunner ??
       new DefaultFrpcRunner({
@@ -663,6 +686,25 @@ export class PreviewManager {
 
   list(): PreviewInfo[] {
     return [...this.previews.values()].map((p) => ({ ...p.info }));
+  }
+
+  /**
+   * Validates the preview target host. Only loopback is exposed by default: a public preview URL pointing at, say,
+   * `10.0.0.5` publishes an internal service to the internet, which is not something a remote caller should be able
+   * to request on the owner's behalf. Non-loopback targets need an explicit operator allowlist entry.
+   */
+  private resolveLocalHost(raw: string | undefined): string {
+    const localHost = (raw ?? DEFAULT_LOCAL_HOST).trim();
+    if (!LOCAL_HOST_RE.test(localHost)) {
+      throw new PreviewError("invalid_argument", `invalid local_host: ${localHost}`);
+    }
+    if (isLoopbackHost(localHost)) return localHost;
+    const normalized = localHost.toLowerCase().replace(/^\[/u, "").replace(/\]$/u, "");
+    if (this.allowedLocalHosts.includes(normalized)) return localHost;
+    throw new PreviewError(
+      "invalid_argument",
+      `local_host must be loopback (127.0.0.1, localhost, ::1); ${localHost} requires the operator to allow it explicitly (${PREVIEW_ALLOW_LOCAL_HOSTS_ENV})`,
+    );
   }
 
   get(previewId: string): PreviewInfo | null {
@@ -691,10 +733,7 @@ export class PreviewManager {
     if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
       throw new PreviewError("invalid_argument", "local_port must be an integer between 1 and 65535");
     }
-    const localHost = (options.local_host ?? DEFAULT_LOCAL_HOST).trim();
-    if (!LOCAL_HOST_RE.test(localHost)) {
-      throw new PreviewError("invalid_argument", `invalid local_host: ${localHost}`);
-    }
+    const localHost = this.resolveLocalHost(options.local_host);
     const visibility: PreviewVisibility = options.visibility ?? "private";
     if (visibility !== "private" && visibility !== "public") {
       throw new PreviewError("invalid_argument", 'visibility must be "private" or "public"');

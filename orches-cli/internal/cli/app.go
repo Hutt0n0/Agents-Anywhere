@@ -641,6 +641,7 @@ Global flags:
 Setup & Account:
   status [--no-probe]           Show active mode, account, local fast-path & tool count
   login [--server URL]          Sign in with full access via local Connector
+                                (no built-in default server: pass --server or configure the Connector)
   logout [--cache-only]         Clear cached MCP token (or sign out Connector)
   use [<device>|--clear]        Show, set, or clear the default device
   skill [status|print|install]  Inspect, print, or install the agents-anywhere agent Skill

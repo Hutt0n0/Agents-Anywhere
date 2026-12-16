@@ -4,7 +4,7 @@ import { MeshCallError, mutates, query, service, stream, z, type RpcContext } fr
 import { AapError } from "@anywhere-labs/aap";
 
 import { defaultResolveCaller, mcpForbiddenError, type CallerIdentity } from "../common/caller.js";
-import { inheritedEnv } from "../common/child-env.js";
+import { assertSafeChildEnv, DangerousChildEnvError, inheritedEnv } from "../common/child-env.js";
 import {
   DEFAULT_PROXY_CONFIG,
   applyAgentProxyEnv,
@@ -784,7 +784,9 @@ export class AgentsService {
       program: entry?.program ?? null,
       missing: entry?.missing ?? null,
       version: entry?.version ?? null,
-      website: entry?.website ?? null,
+      // `??` does not convert an empty string, and the catalog now ships `website: ""` for agents
+      // that have no site (e.g. dsh). The contract says "no website" is `null`, so normalize blanks.
+      website: entry?.website?.trim() || null,
       login: entry?.login ?? null,
       install_methods: entry?.install_methods ?? [],
       customized: this.isBuiltInCustomized(agentId),
@@ -996,6 +998,14 @@ export class AgentsService {
   ) {
     this.assertAllowed(ctx);
     this.requireKnown(agent_id);
+    if (env_set !== undefined) {
+      try {
+        assertSafeChildEnv(env_set, "env_set");
+      } catch (err) {
+        if (err instanceof DangerousChildEnvError) throw invalid(err.message, "env_not_allowed");
+        throw err;
+      }
+    }
     const custom = this.customAgent(agent_id);
     if (!agentSupportsArgs(this.catalog, agent_id, custom) && args !== undefined && args !== null && args.length > 0) {
       throw invalid(`${agent_id} does not support custom CLI arguments`, "args_unsupported");
@@ -1125,6 +1135,12 @@ export class AgentsService {
   ) {
     this.assertAllowed(ctx);
     if (!AGENT_ID_PATTERN.test(agent_id)) throw invalid("agent_id must be letters, digits, '_', '.' or '-' (no ':')", "invalid_agent_id");
+    try {
+      if (env !== undefined) assertSafeChildEnv(env, "Agent env");
+    } catch (err) {
+      if (err instanceof DangerousChildEnvError) throw invalid(err.message, "env_not_allowed");
+      throw err;
+    }
     if (this.hub.isKnownAgent(agent_id)) {
       throw new MeshCallError("failed_precondition", `An agent with id ${agent_id} already exists`, { retryable: false, details: { reason: "agent_exists", agent_id } });
     }

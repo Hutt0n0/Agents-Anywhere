@@ -148,6 +148,26 @@ function makeCommitBase64Url(
 // 1. SasPairingManager — full Commit-Reveal happy path
 // ---------------------------------------------------------------------------
 
+/**
+ * Approves a pairing the way a real caller must: `approve` now refuses to run without the SAS code that the device
+ * is displaying, so read it from the local pairing list and hand it back (the human comparison is the test's job).
+ */
+function approveWithDisplayedCode(
+  manager: SasPairingManager,
+  profileId: string,
+  pairingId: string,
+  expectedSasCode?: string,
+): ReturnType<SasPairingManager["resolvePairing"]> {
+  const listed = manager.listPairings(profileId).find((p) => p.pairing_id === pairingId);
+  assert.ok(listed?.sas_code, `pairing ${pairingId} is not showing a SAS code`);
+  return manager.resolvePairing({
+    profileId,
+    pairingId,
+    decision: "approve",
+    expectedSasCode: expectedSasCode ?? listed.sas_code,
+  });
+}
+
 test("SasPairingManager completes full Commit-Reveal + SAS approval flow and writes allowlist", async (t) => {
   const deviceKeys = await generateE2EKey();
   const clientKeys = await generateE2EKey();
@@ -635,7 +655,7 @@ test("SasPairingManager rejects new pairings while one is active in any stage by
   assert.equal(otherStarted.device_id, "dev-other");
 
   // Completing the active pairing (approve) allows a new pairing immediately
-  manager.resolvePairing({ profileId, pairingId: "active-1", decision: "approve" });
+  approveWithDisplayedCode(manager, profileId, "active-1");
   const afterApprove = startFor(manager, "after-approve");
   assert.equal(afterApprove.status, "awaiting_allow");
 
@@ -824,7 +844,7 @@ test("SasPairingManager triggers 10-minute lockout + alert after 5 failures with
     pairingId: "after-lockout-ok",
     nonceCBase64Url: Buffer.from(nonce).toString("base64url"),
   });
-  manager.resolvePairing({ profileId, pairingId: "after-lockout-ok", decision: "approve" });
+  approveWithDisplayedCode(manager, profileId, "after-lockout-ok");
 
   // Rolling window check: 4 failures followed by >10 min gap + 1 failure must NOT lock out
   for (let i = 1; i <= 4; i += 1) {
@@ -1299,11 +1319,36 @@ test("DeviceGate enforces LocalMesh/RemoteMesh separation, caller attribution, a
     (err: unknown) => err instanceof MeshCallError && err.reason === "mcp_forbidden",
   );
 
-  // --- Enable allowMcp = true on normal mode ---
+  // The legacy combined `allowMcp` flag on its own must NOT turn Cloud MCP back on: cloud access is a separate,
+  // explicit opt-in (a fresh normal-mode device starts with `allow_cloud_mcp = false`).
+  const beforeExplicitCloud = stateDb.getProfile(profileId)!;
+  stateDb.upsertProfileBinding(profileId, beforeExplicitCloud.serverUrl, beforeExplicitCloud.userId, {
+    ...beforeExplicitCloud.binding!,
+    allowMcp: true,
+    allowLocalMcp: true,
+    allowCloudMcp: false,
+  });
+  assert.equal(stateDb.getEffectiveAllowCloudMcp(stateDb.getProfile(profileId)!.binding), false);
+  await assert.rejects(
+    () =>
+      remoteInterceptor(
+        makeMockCtx({
+          service: AAP_MESHCALL_SESSIONS_SERVICE,
+          method: "send",
+          tokenPrincipal: "mcp:client-1",
+        }),
+        {},
+        okNext,
+      ),
+    (err: unknown) => err instanceof PermissionDeniedError && err.reason === "mcp_disabled",
+  );
+
+  // --- Enable allowMcp = true AND explicitly opt into Cloud MCP on normal mode ---
   const currentProfile = stateDb.getProfile(profileId)!;
   stateDb.upsertProfileBinding(profileId, currentProfile.serverUrl, currentProfile.userId, {
     ...currentProfile.binding!,
     allowMcp: true,
+    allowCloudMcp: true,
   });
 
   // MCP now allowed on AAP Agents/Sessions, permitted Device file/drive methods, and non-stream Terminal methods
@@ -1586,7 +1631,7 @@ test(
       pairingId: "live-pair-1",
       nonceCBase64Url: Buffer.from(nonceC).toString("base64url"),
     });
-    sas.resolvePairing({ profileId, pairingId: "live-pair-1", decision: "approve" });
+    approveWithDisplayedCode(sas, profileId, "live-pair-1");
 
     const revokedEvents: RevokedPeerEvent[] = [];
     const onRevokePeerEvents: RevokedPeerEvent[] = [];

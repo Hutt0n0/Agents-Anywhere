@@ -10,6 +10,12 @@ import { pathToFileURL } from "node:url";
 import { MeshCallError } from "meshcall";
 
 import { inheritedEnv } from "../../common/child-env.js";
+import {
+  EgressBlockedError,
+  assertEgressUrlAllowed,
+  fetchWithEgressGuard,
+  type AssertEgressOptions,
+} from "../../common/egress.js";
 
 export type DevicePlatform = "macos" | "linux" | "windows";
 
@@ -24,6 +30,7 @@ export type DeviceOpsErrorCode =
   | "file_too_large"
   | "attachment_too_large"
   | "drive_failed"
+  | "egress_blocked"
   | "integrity_failed"
   | "invalid_encoding"
   | "git_unavailable"
@@ -51,6 +58,7 @@ export function toDeviceMeshCallError(err: unknown): MeshCallError {
           details: { reason: err.code },
         });
       case "permission_denied":
+      case "egress_blocked":
         return new MeshCallError("permission_denied", err.message, {
           retryable: false,
           details: { reason: err.code },
@@ -1258,20 +1266,33 @@ export interface FetchDriveFileOptions {
   timeoutMs?: number;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  /** Egress policy override (default: `AA_EGRESS_ALLOW_HOSTS` from the environment). */
+  egress?: AssertEgressOptions;
+}
+
+/** Wraps an egress refusal in the module's error type so callers get `permission_denied` over RPC. */
+function mapEgressError(err: unknown, urlLabel: "download_url" | "upload_url"): unknown {
+  if (err instanceof EgressBlockedError) {
+    return new DeviceOpsError("egress_blocked", `${urlLabel} rejected: ${err.message}`, { cause: err });
+  }
+  if (err instanceof TypeError) {
+    // `new URL` failures surface as TypeError; keep the historical `invalid_argument` shape.
+    return new DeviceOpsError("invalid_argument", `${urlLabel} must be a valid URL`, { cause: err });
+  }
+  return err;
 }
 
 export async function fetchDriveFile(
   dataDir: string,
   opts: FetchDriveFileOptions,
 ): Promise<SavedFileResult> {
+  // The download URL is caller-supplied, so refuse anything that only resolves inside the user's network
+  // (loopback, 169.254.169.254 metadata, RFC1918, IPv6 ULA) before a single byte leaves the device.
   let parsedUrl: URL;
   try {
-    parsedUrl = new URL(opts.downloadUrl);
-  } catch {
-    throw new DeviceOpsError("invalid_argument", "download_url must be a valid URL");
-  }
-  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-    throw new DeviceOpsError("invalid_argument", "download_url must use http or https");
+    parsedUrl = (await assertEgressUrlAllowed(opts.downloadUrl, opts.egress ?? {})).url;
+  } catch (err) {
+    throw mapEgressError(err, "download_url");
   }
 
   if (opts.sha256Hex !== undefined && !SHA256_HEX_RE.test(opts.sha256Hex.trim())) {
@@ -1308,9 +1329,18 @@ export async function fetchDriveFile(
 
   let res: Response;
   try {
-    res = await fetchFn(parsedUrl.toString(), { signal: transferAbort.signal });
+    // `fetchWithEgressGuard` re-validates every redirect hop instead of letting fetch follow `Location:` blindly.
+    res = await fetchWithEgressGuard(
+      fetchFn,
+      parsedUrl,
+      { signal: transferAbort.signal },
+      opts.egress ?? {},
+    );
   } catch (err) {
     transferAbort.cleanup();
+    if (err instanceof EgressBlockedError) {
+      throw new DeviceOpsError("egress_blocked", `download_url rejected: ${err.message}`, { cause: err });
+    }
     throw new DeviceOpsError("drive_failed", `download failed: ${(err as Error).message}`, {
       cause: err,
     });
@@ -1520,6 +1550,8 @@ export interface PushDriveFileOptions {
   onProgress?: (progress: PushDriveFileProgress) => void;
   /** Minimum interval in ms between progress callbacks (default 1000). */
   progressIntervalMs?: number;
+  /** Egress policy override (default: `AA_EGRESS_ALLOW_HOSTS` from the environment). */
+  egress?: AssertEgressOptions;
 }
 
 export interface PushedDriveFileResult {
@@ -1534,14 +1566,12 @@ export interface PushedDriveFileResult {
  * Streams in a single pass while incrementally computing SHA-256 and emitting throttled byte progress.
  */
 export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedDriveFileResult> {
+  // The upload URL is caller-supplied too: without this check a caller could PUT a user file to an internal host.
   let parsedUrl: URL;
   try {
-    parsedUrl = new URL(opts.uploadUrl);
-  } catch {
-    throw new DeviceOpsError("invalid_argument", "upload_url must be a valid URL");
-  }
-  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-    throw new DeviceOpsError("invalid_argument", "upload_url must use http or https");
+    parsedUrl = (await assertEgressUrlAllowed(opts.uploadUrl, opts.egress ?? {})).url;
+  } catch (err) {
+    throw mapEgressError(err, "upload_url");
   }
 
   const target = resolveUserPath(opts.filePath);
@@ -1645,6 +1675,9 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
       headers,
       body: ReadableStream.from(uploadChunks()) as unknown as BodyInit,
       signal: transferAbort.signal,
+      // An upload body is a one-shot stream, so a redirect cannot be replayed: refuse it instead of
+      // letting fetch follow a `Location:` into a host the egress check never saw.
+      redirect: "manual",
       ...({ duplex: "half" } as Record<string, unknown>),
     });
   } catch (err) {
@@ -1659,6 +1692,12 @@ export async function pushDriveFile(opts: PushDriveFileOptions): Promise<PushedD
 
   if (!res.ok) {
     await res.body?.cancel().catch(() => undefined);
+    if (res.status >= 300 && res.status < 400) {
+      throw new DeviceOpsError(
+        "egress_blocked",
+        `upload_url refused redirect: upload endpoint answered HTTP ${res.status}, and a one-shot upload body cannot be replayed to a redirect target`,
+      );
+    }
     throw new DeviceOpsError("drive_failed", `upload failed with HTTP ${res.status}`);
   }
   await res.body?.cancel().catch(() => undefined);

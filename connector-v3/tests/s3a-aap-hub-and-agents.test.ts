@@ -14,6 +14,8 @@ import { runWithCaller, type CallerIdentity } from "../src/common/caller.js";
 import { connectMeshCall, createAapMeshServices } from "../src/contracts/timeline-types.js";
 import { AGENT_CATALOG, resolveAgentLaunchSpec, type ProbeBinary } from "../src/runtime/agents/agent-catalog.js";
 import {
+  CLAUDE_CODE_ENTRYPOINT,
+  claudeChildEnv,
   createDefaultAgentHandlerFactory,
   resolveClaudeExecutableForSpec,
   type AgentHandlerFactory,
@@ -2512,4 +2514,34 @@ test("resolveClaudeExecutableForSpec always prefers user-installed Claude CLI an
       err.code === "not_found" &&
       /Claude Code CLI was not found/i.test(err.message),
   );
+});
+
+test("claudeChildEnv tags sessions as agents-anywhere so claude --resume keeps listing them", () => {
+  // Claude Code hides sessions whose entrypoint is an SDK value, and the Agent SDK fills in
+  // `sdk-ts` whenever the variable is missing — so the Connector must always send its own tag.
+  assert.equal(CLAUDE_CODE_ENTRYPOINT, "agents-anywhere");
+
+  // 1. A plain environment (no entrypoint) gets the Connector tag, and the input is not mutated.
+  const base: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+  const tagged = claudeChildEnv(base);
+  assert.equal(tagged.CLAUDE_CODE_ENTRYPOINT, "agents-anywhere");
+  assert.equal(base.CLAUDE_CODE_ENTRYPOINT, undefined);
+  assert.equal(tagged.PATH, "/usr/bin");
+
+  // 2. Only the SDK values would be filtered out; the tag we add is never one of them.
+  for (const sdkValue of ["sdk-cli", "sdk-ts", "sdk-py"]) {
+    assert.notEqual(tagged.CLAUDE_CODE_ENTRYPOINT, sdkValue);
+  }
+
+  // 3. An operator's explicit choice wins, so the SDK default can still be opted back into.
+  for (const explicit of ["sdk-ts", "cli", "my-own-client"]) {
+    const env = claudeChildEnv({ PATH: "/usr/bin", CLAUDE_CODE_ENTRYPOINT: explicit });
+    assert.equal(env.CLAUDE_CODE_ENTRYPOINT, explicit);
+  }
+
+  // 4. A blank value counts as unset (an empty string would otherwise fall back to sdk-ts).
+  for (const blank of ["", "   "]) {
+    const env = claudeChildEnv({ CLAUDE_CODE_ENTRYPOINT: blank });
+    assert.equal(env.CLAUDE_CODE_ENTRYPOINT, "agents-anywhere");
+  }
 });

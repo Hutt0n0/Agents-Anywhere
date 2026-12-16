@@ -172,6 +172,27 @@ function createExitChannel() {
 
 const CLAUDE_INSTALL_FOLDERS = ["~/.local/bin"] as const;
 
+/**
+ * Claude Code stamps every transcript record with an `entrypoint`, and the interactive
+ * `claude --resume` picker hides sessions whose entrypoint is one of the SDK values
+ * (`sdk-cli` / `sdk-ts` / `sdk-py`). The Agent SDK fills `sdk-ts` in when the variable is
+ * unset, so every session this Connector creates would be missing from the user's terminal
+ * picker even though the transcript is on disk and `claude --resume <id>` works.
+ *
+ * Passing a non-SDK value keeps those sessions listed. A value the user set explicitly wins,
+ * so an operator can still opt back into the SDK default.
+ */
+export const CLAUDE_CODE_ENTRYPOINT = "agents-anywhere";
+
+/**
+ * Returns the env handed to Claude Code, tagged with this Connector as the entrypoint so
+ * sessions it creates stay visible in `claude --resume`.
+ */
+export function claudeChildEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (env.CLAUDE_CODE_ENTRYPOINT?.trim()) return env;
+  return { ...env, CLAUDE_CODE_ENTRYPOINT };
+}
+
 function looksLikeExplicitExecutablePath(candidate: string): boolean {
   return candidate.includes("/") || candidate.includes("\\") || candidate.startsWith("~");
 }
@@ -260,7 +281,7 @@ export function createDefaultAgentHandlerFactory(
     }
     if (spec.native === "claude") {
       // Claude Code runs per session inside the SDK, so there is no long-lived child to watch: onExit never fires.
-      const env = resolvedEnv;
+      const env = claudeChildEnv(resolvedEnv);
       const claudeExecutable = resolveClaudeExecutableForSpec(spec, env, {
         ...(deps.findExecutable ? { findExecutable: deps.findExecutable } : {}),
       });

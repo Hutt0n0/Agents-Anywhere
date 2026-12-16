@@ -48,6 +48,7 @@ export const LocalAdminUserSchema = z
 export const LocalAdminAccessLevelSchema = z.enum(["device", "full"]);
 export const LocalAdminConnectionSchema = z.enum(["offline", "connecting", "online", "error"]);
 import { ProxyModeSchema, ProxySettingsInputSchema, ProxySettingsSchema } from "../common/proxy-schemas.js";
+import { normalizeCliServerUrl } from "../common/paths.js";
 import {
   DeviceRemoteUpdateStateSchema,
   LocalAdminHostUpdateActionSchema,
@@ -658,20 +659,32 @@ export class LocalAdminService {
     description:
       "Start the unified Device Flow login (no device is registered and nothing connects yet); returns the user code and verification link.",
     input: {
-      server_url: z.string().url().optional(),
+      // Accepted in whatever form a human types it (`aa.company.com`, `localhost:8080`,
+      // `https://my.host/api/control`); `normalizeCliServerUrl` below is the single authority on
+      // what is actually reachable. Rejecting bare hostnames at the schema level made the Go
+      // `orches` CLI fail with a raw JSON 400 while the Node CLI (which normalizes first) worked.
+      server_url: z.string().optional(),
       access_level: LocalAdminAccessLevelSchema.optional(),
     },
     output: LocalAdminLoginStartSchema,
   })
   async login_start(server_url: string | undefined, access_level: LocalAdminAccessLevel | undefined, ctx: RpcContext) {
     this.assertLocalAdmin(ctx);
-    if (server_url !== undefined && !/^https?:\/\//iu.test(server_url)) {
-      throw new InvalidArgumentError("server_url must be an http(s) URL", {
-        details: { field: "server_url", reason: "invalid_server_url" },
-      });
+    const normalized = server_url === undefined ? undefined : normalizeCliServerUrl(server_url);
+    if (server_url !== undefined) {
+      if (!normalized) {
+        throw new InvalidArgumentError("Server URL required. Pass --server <url> (or set AA_SERVER_URL)", {
+          details: { field: "server_url", reason: "server_url_required" },
+        });
+      }
+      if (!/^https?:\/\//iu.test(normalized)) {
+        throw new InvalidArgumentError("server_url must be an http(s) URL", {
+          details: { field: "server_url", reason: "invalid_server_url" },
+        });
+      }
     }
     return this.controller.loginStart({
-      ...(server_url !== undefined ? { serverUrl: server_url } : {}),
+      ...(normalized !== undefined ? { serverUrl: normalized } : {}),
       accessLevel: access_level ?? "device",
     });
   }

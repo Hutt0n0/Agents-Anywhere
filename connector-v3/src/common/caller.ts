@@ -241,3 +241,20 @@ export function collaboratorForbiddenError(serviceName: string, methodName: stri
     },
   );
 }
+
+/**
+ * Product decision (single-user device): this Connector is only used by the person who owns the machine, so a
+ * collaborator identity is refused for EVERY service/method — not just the ones outside the shared-conversation
+ * allowlist. Distinct from {@link collaboratorForbiddenError} so clients can tell "this device disabled sharing
+ * entirely" from "this particular method is outside the collaborator ACL".
+ */
+export function collaboratorDisabledError(serviceName: string, methodName: string): MeshCallError {
+  return new MeshCallError(
+    "permission_denied",
+    "This device does not accept collaborator access",
+    {
+      retryable: false,
+      details: { reason: "collaborator_disabled", service: serviceName, method: methodName },
+    },
+  );
+}

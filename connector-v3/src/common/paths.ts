@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   chmodSync,
   closeSync,
+  existsSync,
   fsyncSync,
   mkdirSync,
   openSync,
@@ -23,9 +24,105 @@ export function resolveDataDir(explicitDir?: string, env: NodeJS.ProcessEnv = pr
   return path.join(os.homedir(), ".agents-anywhere", "connector-v3");
 }
 
+/**
+ * Creates a directory owned by the Connector with 0700 permissions.
+ *
+ * Only a directory this call actually created is `chmod`ed: tightening an existing directory is not safe in general
+ * — `--data-dir /tmp` (or a shared mount) must not quietly turn a world-writable directory into 0700 for everyone
+ * else on the machine. Use {@link ensureDataDirSync} for the data directory itself, which additionally proves the
+ * directory is ours before touching its mode.
+ */
 export function ensureSecureDirSync(dirPath: string): void {
+  const existed = existsSync(dirPath);
   mkdirSync(dirPath, { recursive: true, mode: 0o700 });
-  if (IS_POSIX) {
+  if (IS_POSIX && !existed) {
+    chmodSync(dirPath, 0o700);
+  }
+}
+
+/** Raised for a `--data-dir` / `AA_CONNECTOR_DATA_DIR` that would put connector state somewhere dangerous. */
+export class UnsafeDataDirError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "UnsafeDataDirError";
+  }
+}
+
+/** Files that only a Connector data directory contains; their presence is how we recognise our own directory. */
+const DATA_DIR_MARKERS = ["connector.lock", "state.db", "local-admin.json", "cache.db"] as const;
+
+const POSIX_SENSITIVE_DATA_DIRS = [
+  "/tmp",
+  "/var",
+  "/usr",
+  "/etc",
+  "/bin",
+  "/sbin",
+  "/lib",
+  "/opt",
+  "/dev",
+  "/proc",
+  "/sys",
+  "/private/tmp",
+  "/private/var",
+  "/private/etc",
+  "/System",
+  "/Library",
+  "/Applications",
+] as const;
+
+const WINDOWS_SENSITIVE_DATA_DIRS = [
+  "C:\\Windows",
+  "C:\\Program Files",
+  "C:\\Program Files (x86)",
+  "C:\\ProgramData",
+] as const;
+
+function samePath(a: string, b: string): boolean {
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+/**
+ * True when `dir` is a filesystem root, the home directory (or its parent), or one of the system directories that
+ * a Connector must never adopt as its own state directory.
+ */
+export function isSensitiveDataDir(dir: string, homeDir: string = os.homedir()): boolean {
+  const resolved = path.resolve(dir);
+  if (path.parse(resolved).root === resolved) return true;
+  const home = path.resolve(homeDir);
+  if (samePath(resolved, home)) return true;
+  if (samePath(resolved, path.dirname(home))) return true;
+  if (process.platform === "win32") {
+    return WINDOWS_SENSITIVE_DATA_DIRS.some((candidate) => samePath(resolved, path.resolve(candidate)));
+  }
+  return POSIX_SENSITIVE_DATA_DIRS.some((candidate) => samePath(resolved, path.resolve(candidate)));
+}
+
+/** True when `dir` already holds Connector state, i.e. it is safe for us to tighten its permissions. */
+export function looksLikeConnectorDataDir(dir: string): boolean {
+  return DATA_DIR_MARKERS.some((marker) => existsSync(path.join(dir, marker)));
+}
+
+/** Rejects a data directory that must never be used (root, home, `/tmp`, `/var`, `/usr`, ...). */
+export function assertSafeDataDirSync(dirPath: string, homeDir: string = os.homedir()): void {
+  if (isSensitiveDataDir(dirPath, homeDir)) {
+    throw new UnsafeDataDirError(
+      `Refusing to use ${path.resolve(dirPath)} as the Connector data directory: it is a system or home directory. Pass --data-dir <dir> with a dedicated subdirectory (default: ~/.agents-anywhere/connector-v3).`,
+    );
+  }
+}
+
+/**
+ * Prepares the Connector data directory: refuse dangerous locations, create a missing one with 0700, and only
+ * tighten permissions on an existing directory that is provably ours (it already holds `connector.lock` /
+ * `state.db` / `local-admin.json` / `cache.db`).
+ */
+export function ensureDataDirSync(dirPath: string): void {
+  assertSafeDataDirSync(dirPath);
+  const existed = existsSync(dirPath);
+  mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  if (!IS_POSIX) return;
+  if (!existed || looksLikeConnectorDataDir(dirPath)) {
     chmodSync(dirPath, 0o700);
   }
 }
@@ -252,9 +349,13 @@ export function resolveCanonicalProjectCwd(
   return canonicalizePath(project);
 }
 
-export const DEFAULT_CLOUD_SERVER_URL = "https://v3.agents-anywhere.com/api/control";
-
-const OFFICIAL_CLOUD_HOSTS = new Set(["v3.agents-anywhere.com", "agents-anywhere.com"]);
+/**
+ * No cloud server is baked in: self-hosted deployments must supply the control
+ * plane explicitly (`--server`, `AA_SERVER_URL`, a stored profile, or the host's
+ * `defaultServerUrl`). An empty default surfaces a clear `server_url_required`
+ * error instead of silently talking to someone else's server.
+ */
+export const DEFAULT_CLOUD_SERVER_URL = "";
 
 export function canonicalizeServerUrl(serverUrl: string): string {
   const trimmed = serverUrl.trim();
@@ -269,13 +370,18 @@ export function canonicalizeServerUrl(serverUrl: string): string {
 
 /**
  * Normalizes a human-supplied `--server` URL:
- * - Bare hostnames (`v3.agents-anywhere.com`, `aa.company.com`) get `https://` (`http://` for loopback).
- * - Official cloud hosts without a path automatically resolve to `/api/control`.
+ * - Bare hostnames (`aa.company.com`) get `https://` (`http://` for loopback).
  * - Explicit paths (e.g. `https://my.host/api/control`, `https://aa.example.test`) are preserved verbatim.
+ * - A bare origin with no path is kept verbatim; `bareOriginControlFallback` probes
+ *   `${origin}/api/control` for reverse-proxied self-hosted deployments.
  */
 export function normalizeCliServerUrl(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
+  // A bare path (e.g. someone copies `/api/control`) has no host to talk to. Prefixing a scheme
+  // would make `new URL` read "api" as the host and produce `https://api/control`, so refuse it
+  // here and let the caller report a missing/invalid server instead of dialing a bogus host.
+  if (trimmed.startsWith("/")) return "";
   const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//iu.test(trimmed);
   const candidate = hasScheme
     ? trimmed
@@ -286,9 +392,6 @@ export function normalizeCliServerUrl(raw: string): string {
     const parsed = new URL(candidate);
     const cleanPath = parsed.pathname.replace(/\/+$/u, "");
     const host = parsed.host.toLowerCase();
-    if (cleanPath === "" && OFFICIAL_CLOUD_HOSTS.has(parsed.hostname.toLowerCase())) {
-      return `${parsed.protocol.toLowerCase()}//${host}/api/control`;
-    }
     return `${parsed.protocol.toLowerCase()}//${host}${cleanPath}`;
   } catch {
     return canonicalizeServerUrl(trimmed);

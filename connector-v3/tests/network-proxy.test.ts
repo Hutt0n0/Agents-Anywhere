@@ -59,7 +59,7 @@ describe("network-proxy validation, parsers, bypass & isolation", () => {
     assert.equal(shouldBypassProxy("127.0.0.1", 18940, null), true);
     assert.equal(shouldBypassProxy("localhost", 3000, null), true);
     assert.equal(shouldBypassProxy("::1", 443, null), true);
-    assert.equal(shouldBypassProxy("api.agents-anywhere.com", 443, null), false);
+    assert.equal(shouldBypassProxy("api.aa.example.test", 443, null), false);
 
     assert.equal(shouldBypassProxy("sub.internal.corp", 443, "*.internal.corp,other.net"), true);
     assert.equal(shouldBypassProxy("internal.corp", 443, ".internal.corp"), true);
@@ -349,7 +349,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
       // frpc TOML proxyURL wiring
       const frpcProxy = resolveFrpcProxyUrl(
         { mode: "custom", url: "socks5h://127.0.0.1:1080", noProxy: null },
-        "frp.agents-anywhere.com",
+        "frp.aa.example.test",
         7000,
         { httpUrl: null, httpsUrl: null, socksUrl: null, noProxy: null, source: "none" },
       );
@@ -359,7 +359,7 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
         localHost: "127.0.0.1",
         localPort: 3000,
         subdomain: "demo",
-        frpServerAddr: "frp.agents-anywhere.com:7000",
+        frpServerAddr: "frp.aa.example.test:7000",
         previewTicket: "tkt",
         proxyUrl: frpcProxy,
         onExit: () => undefined,

@@ -17,7 +17,8 @@ import (
 	"github.com/anywhere-labs/agents-anywhere/orches-cli/internal/config"
 )
 
-const orchesOAuthRedirectURI = "https://agents-anywhere.local/orches-cli"
+// Opaque, never-resolved redirect URI for dynamic client registration (RFC 2606 `.invalid`).
+const orchesOAuthRedirectURI = "https://aa.invalid/orches-cli"
 
 type provisionedCloudToken struct {
 	AccessToken string

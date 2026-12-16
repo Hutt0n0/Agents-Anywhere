@@ -21,7 +21,7 @@ orches status
 ```
 
 - If `orches` is not found in `PATH`, check `aa-connector orches status` or ask the user to install the CLI from **Agents Anywhere Desktop → Orches** (one-click install to PATH) or via `@agents-anywhere/connector`.
-- If status reports `not signed in` or `local` only when cross-device access is needed, ask the user to sign in via **Agents Anywhere Desktop** or run `orches login` (pass `--server <url>` for self-hosted deployments; signs in with `full` access and shares credentials with Connector).
+- If status reports `not signed in` or `local` only when cross-device access is needed, ask the user to sign in via **Agents Anywhere Desktop** or run `orches login --server <url>`. There is no built-in default server: pass `--server <url>`, or configure the server in the Connector first and omit it. Signing in uses `full` access and shares credentials with Connector.
 
 ## Core Principles
 
